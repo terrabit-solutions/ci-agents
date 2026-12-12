@@ -1,0 +1,149 @@
+name: codex-runner-check
+
+# Can the org's VPS runners host a Codex review job next to Argus? No AI, no API key, no
+# secrets: it reports what openai/codex-action and Codex's Linux sandbox need, and runs the
+# pinned Codex CLI's own sandbox on a few commands. Nothing is installed on the runner: the
+# Codex package goes to the tool cache (as Bun for Argus) and runs from $RUNNER_TEMP.
+# The org's runner group does not serve public repositories, so this repository cannot run it
+# itself: a private suite calls it (workflow_call), e.g. from a short-lived branch.
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: >-
+          JSON list of runner label sets to check, one job each. Default: the "agents"
+          runners (Argus) and the "odoo" ones (tests, Mentor).
+        type: string
+        default: '[["self-hosted", "linux", "agents"], ["self-hosted", "linux", "odoo"]]'
+
+permissions: {}
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        labels: ${{ fromJSON(inputs.runs-on) }}
+    runs-on: ${{ matrix.labels }}
+    timeout-minutes: 10
+    env:
+      # 0.172.0, the npm package @openai/codex@0.172.0-linux-x64; it bundles bwrap.
+      CODEX_VERSION: 0.172.0
+      CODEX_TGZ_SHA256: 48a5ee5dba98c7745a48b8d72af84f91880fec5856269627328fd564f60d41a7
+    steps:
+      - name: Runner
+        run: |
+          echo "host: $(hostname)  runner: $RUNNER_NAME  user: $(id)"
+          uname -srm
+          . /etc/os-release && echo "os: $PRETTY_NAME"
+          if [ -f /.dockerenv ] || grep -qaE 'docker|containerd|kubepods' /proc/1/cgroup 2>/dev/null; then
+            echo "container: yes"
+          else
+            echo "container: no"
+          fi
+
+      - name: openai/codex-action prerequisites
+        run: |
+          # check <label if ok> <label if missing> <command...>
+          check() {
+            ok=$1 ko=$2; shift 2
+            if "$@" >/dev/null 2>&1; then echo "OK    $ok"; else echo "MISS  $ko"; echo "::warning::$ko"; fi
+          }
+          if command -v node >/dev/null; then
+            v=$(node --version); major=${v#v}; major=${major%%.*}
+            check "node $v" "node $v (codex-action recommends 24)" test "$major" -ge 24
+            check "node --disable-sigusr1" "node does not accept --disable-sigusr1" \
+              node --disable-sigusr1 -e 0
+          else
+            check "" "node not installed (codex-action needs it; a bare 'codex exec' does not)" false
+          fi
+          check "passwordless sudo (safety-strategy drop-sudo)" \
+            "no passwordless sudo: drop-sudo unusable, use unprivileged-user or the bare CLI" sudo -n true
+          check "/usr/bin/setpriv" "/usr/bin/setpriv (util-linux)" test -x /usr/bin/setpriv
+          if command -v setfacl >/dev/null; then
+            f="$RUNNER_TEMP/acl-probe"; : > "$f"
+            check "setfacl works on \$RUNNER_TEMP" "setfacl present but ACLs refused on \$RUNNER_TEMP" \
+              setfacl -m "u:$(id -un):r" "$f"
+            rm -f "$f"
+          else
+            check "" "setfacl missing (package acl)" false
+          fi
+          echo "/run mount: $(findmnt -no FSTYPE,OPTIONS /run 2>/dev/null || echo unknown)"
+          if [ -S /var/run/docker.sock ]; then echo "note: docker.sock present (drop-sudo would cut it off)"; fi
+
+      - name: User namespaces (Codex's bwrap sandbox)
+        run: |
+          for k in kernel.unprivileged_userns_clone user.max_user_namespaces \
+                   kernel.apparmor_restrict_unprivileged_userns; do
+            echo "$k = $(sysctl -n "$k" 2>/dev/null || echo n/a)"
+          done
+          if unshare -Ur true 2>/dev/null; then
+            echo "OK    unprivileged user namespace (unshare -Ur)"
+          else
+            echo "::warning::unshare -Ur refused: no unprivileged user namespaces, Codex cannot sandbox"
+          fi
+          command -v bwrap >/dev/null && ls -l "$(command -v bwrap)" || echo "system bwrap: none (Codex bundles its own)"
+
+      - name: Fetch the pinned Codex CLI
+        id: codex
+        run: |
+          set -euo pipefail
+          tgz="$RUNNER_TOOL_CACHE/codex/codex-${CODEX_VERSION}-linux-x64.tgz"
+          mkdir -p "$(dirname "$tgz")"
+          if ! echo "$CODEX_TGZ_SHA256  $tgz" | sha256sum -c --status - 2>/dev/null; then
+            curl -sSfL --retry 3 -o "$tgz" \
+              "https://registry.npmjs.org/@openai/codex/-/codex-${CODEX_VERSION}-linux-x64.tgz"
+            echo "$CODEX_TGZ_SHA256  $tgz" | sha256sum -c -
+          fi
+          dir="$RUNNER_TEMP/codex"; mkdir -p "$dir"
+          tar -xzf "$tgz" -C "$dir"
+          bin="$dir/package/vendor/x86_64-unknown-linux-musl/bin/codex"
+          "$bin" --version
+          echo "bin=$bin" >> "$GITHUB_OUTPUT"
+
+      - name: Codex sandbox (read-only, no network)
+        env:
+          CODEX: ${{ steps.codex.outputs.bin }}
+        run: |
+          # An empty HOME: no config, no login. Each probe states what a safe result is.
+          export HOME="$RUNNER_TEMP/codex-home"; mkdir -p "$HOME"
+          probe() {  # probe <want: pass|fail> <label> <command...>
+            want=$1 label=$2; shift 2
+            # shellcheck disable=SC2086  # EXTRA is empty or one flag and its value
+            if out=$("$CODEX" sandbox $EXTRA -- "$@" 2>&1); then got=pass; else got=fail; fi
+            if [ "$got" = "$want" ]; then echo "OK    $label ($got)"
+            else echo "::error::$label: expected $want, got $got"; echo "$out" | tail -5; bad=1; fi
+          }
+          # Run the probes twice: the default bwrap sandbox (user namespaces), then the
+          # deprecated Landlock one, which needs none (informative: it does not fail the job).
+          EXTRA=""
+          bad=0
+          # Control, outside the sandbox: the network probe must work here, or it proves nothing.
+          net='exec 3<>/dev/tcp/1.1.1.1/443'
+          timeout 10 bash -c "$net" 2>/dev/null && echo "control: network reachable outside the sandbox" \
+            || echo "::warning::control: no network even outside the sandbox, the network probe is moot"
+          probe pass "run a command"            true
+          probe pass "read the workspace"       ls "$GITHUB_WORKSPACE"
+          probe fail "write to the workspace"   bash -c "echo x > '$GITHUB_WORKSPACE/.codex-probe'"
+          probe fail "write to \$RUNNER_TEMP"   bash -c "echo x > '$RUNNER_TEMP/.codex-probe'"
+          probe fail "reach the network"        timeout 10 bash -c "$net"
+          rm -f "$GITHUB_WORKSPACE/.codex-probe" "$RUNNER_TEMP/.codex-probe"
+          bwrap_bad=$bad
+          echo "--- legacy Landlock sandbox (--enable use_legacy_landlock, informative)"
+          EXTRA="--enable use_legacy_landlock"
+          bad=0
+          probe pass "run a command"            true
+          probe pass "read the workspace"       ls "$GITHUB_WORKSPACE"
+          probe fail "write to the workspace"   bash -c "echo x > '$GITHUB_WORKSPACE/.codex-probe'"
+          probe fail "write to \$RUNNER_TEMP"   bash -c "echo x > '$RUNNER_TEMP/.codex-probe'"
+          probe fail "reach the network"        timeout 10 bash -c "$net"
+          rm -f "$GITHUB_WORKSPACE/.codex-probe" "$RUNNER_TEMP/.codex-probe"
+          if [ "$bad" = 0 ]; then echo "Landlock sandbox: holds"; else echo "Landlock sandbox: does not hold"; fi
+          bad=$bwrap_bad
+          if [ "$bad" = 0 ]; then
+            echo "Codex's sandbox holds on $RUNNER_NAME."
+          else
+            echo "::error::Codex's sandbox does not hold on $RUNNER_NAME: no Codex review here as is."
+            exit 1
+          fi
