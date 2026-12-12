@@ -110,10 +110,14 @@ jobs:
           export HOME="$RUNNER_TEMP/codex-home"; mkdir -p "$HOME"
           probe() {  # probe <want: pass|fail> <label> <command...>
             want=$1 label=$2; shift 2
-            if out=$("$CODEX" sandbox -- "$@" 2>&1); then got=pass; else got=fail; fi
+            # shellcheck disable=SC2086  # EXTRA is empty or one flag and its value
+            if out=$("$CODEX" sandbox $EXTRA -- "$@" 2>&1); then got=pass; else got=fail; fi
             if [ "$got" = "$want" ]; then echo "OK    $label ($got)"
             else echo "::error::$label: expected $want, got $got"; echo "$out" | tail -5; bad=1; fi
           }
+          # Run the probes twice: the default bwrap sandbox (user namespaces), then the
+          # deprecated Landlock one, which needs none (informative: it does not fail the job).
+          EXTRA=""
           bad=0
           # Control, outside the sandbox: the network probe must work here, or it proves nothing.
           net='exec 3<>/dev/tcp/1.1.1.1/443'
@@ -125,6 +129,18 @@ jobs:
           probe fail "write to \$RUNNER_TEMP"   bash -c "echo x > '$RUNNER_TEMP/.codex-probe'"
           probe fail "reach the network"        timeout 10 bash -c "$net"
           rm -f "$GITHUB_WORKSPACE/.codex-probe" "$RUNNER_TEMP/.codex-probe"
+          bwrap_bad=$bad
+          echo "--- legacy Landlock sandbox (--enable use_legacy_landlock, informative)"
+          EXTRA="--enable use_legacy_landlock"
+          bad=0
+          probe pass "run a command"            true
+          probe pass "read the workspace"       ls "$GITHUB_WORKSPACE"
+          probe fail "write to the workspace"   bash -c "echo x > '$GITHUB_WORKSPACE/.codex-probe'"
+          probe fail "write to \$RUNNER_TEMP"   bash -c "echo x > '$RUNNER_TEMP/.codex-probe'"
+          probe fail "reach the network"        timeout 10 bash -c "$net"
+          rm -f "$GITHUB_WORKSPACE/.codex-probe" "$RUNNER_TEMP/.codex-probe"
+          if [ "$bad" = 0 ]; then echo "Landlock sandbox: holds"; else echo "Landlock sandbox: does not hold"; fi
+          bad=$bwrap_bad
           if [ "$bad" = 0 ]; then
             echo "Codex's sandbox holds on $RUNNER_NAME."
           else
