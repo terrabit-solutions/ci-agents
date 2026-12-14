@@ -1,0 +1,185 @@
+"""Tests of zeus/queue.py: which issue Zeus hands to Hefaistos, and when it hands none.
+
+Run from the repository root: python3 -m unittest discover -s tests
+"""
+from __future__ import annotations
+
+import importlib.util
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+SPEC = importlib.util.spec_from_file_location("zeus_queue", ROOT / "zeus" / "queue.py")
+queue = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(queue)
+
+
+def issue(number, title, labels=("bug", "19.0", "P2"), created="2026-10-16T10:00:00Z", **extra):
+    data = {
+        "number": number,
+        "title": title,
+        "labels": [{"name": name} for name in labels],
+        "created_at": created,
+        "state": "open",
+        "comments": 0,
+    }
+    data.update(extra)
+    return data
+
+
+def numbers(issues):
+    return [i["number"] for i in issues]
+
+
+class TestChoice(unittest.TestCase):
+    def choose(self, issues, tried=(), missing=(), limit=10):
+        return queue.choose(
+            issues,
+            "19.0",
+            tried=lambda i: i["number"] in tried,
+            module_exists=lambda m: m not in missing,
+            limit=limit,
+        )
+
+    def test_priority_then_oldest(self):
+        issues = [
+            issue(1, "[a] p3 old", ("bug", "19.0", "P3"), "2026-01-01T00:00:00Z"),
+            issue(2, "[a] p2 new", ("bug", "19.0", "P2"), "2026-12-01T00:00:00Z"),
+            issue(3, "[a] p1 newest", ("bug", "19.0", "P1"), "2026-12-10T00:00:00Z"),
+            issue(4, "[a] p2 old", ("bug", "19.0", "P2"), "2026-10-01T00:00:00Z"),
+            issue(5, "[a] none", ("bug", "19.0"), "2025-01-01T00:00:00Z"),
+        ]
+        chosen, _ = self.choose(issues)
+        self.assertEqual(numbers(chosen), [3, 4, 2, 1, 5])
+
+    def test_one_by_default(self):
+        chosen, _ = self.choose([issue(1, "[a] x"), issue(2, "[a] y")], limit=1)
+        self.assertEqual(numbers(chosen), [1])
+
+    def test_refusals(self):
+        issues = [
+            issue(1, "[a] pr", pull_request={"url": "x"}),
+            issue(2, "[a] closed", state="closed"),
+            issue(3, "[a] no bug", ("19.0", "P1")),
+            issue(4, "[a] other version", ("bug", "18.0", "P1")),
+            issue(5, "[a] excluded", ("bug", "19.0", "P1", "no-repro")),
+            issue(6, "deltatech_x: no brackets", ("bug", "19.0", "P1")),
+            issue(7, "[a] tried", ("bug", "19.0", "P1")),
+            issue(8, "[gone] missing module", ("bug", "19.0", "P1")),
+            issue(9, "[a] good", ("bug", "19.0", "P3")),
+        ]
+        chosen, skipped = self.choose(issues, tried={7}, missing={"gone"})
+        self.assertEqual(numbers(chosen), [9])
+        reasons = {i["number"]: reason for i, reason in skipped}
+        self.assertEqual(reasons[1], "a pull request")
+        self.assertEqual(reasons[2], "closed")
+        self.assertEqual(reasons[3], "no bug label")
+        self.assertEqual(reasons[4], "no 19.0 label")
+        self.assertEqual(reasons[5], "no-repro")
+        self.assertEqual(reasons[6], "no [module] in the title")
+        self.assertEqual(reasons[7], "already tried by Hefaistos")
+        self.assertEqual(reasons[8], "no module gone on 19.0")
+
+    def test_title_as_gate(self):
+        self.assertEqual(queue.module_of("[deltatech_saga] x"), "deltatech_saga")
+        self.assertEqual(queue.module_of("  TEST: [deltatech_saga] x"), "deltatech_saga")
+        self.assertIsNone(queue.module_of("[Deltatech] x"))
+        self.assertIsNone(queue.module_of("deltatech_saga: x"))
+
+    def test_lookups_stop_at_the_limit(self):
+        seen = []
+
+        def tried(i):
+            seen.append(i["number"])
+            return False
+
+        queue.choose([issue(n, "[a] x") for n in range(1, 6)], "19.0", tried, lambda m: True, limit=2)
+        self.assertEqual(seen, [1, 2])
+
+
+class FakeGitHub:
+    def __init__(self, issues=(), active=(), today=0, tried=()):
+        self._issues = list(issues)
+        self._active = list(active)
+        self._today = today
+        self._tried = set(tried)
+        self.dispatched = []
+
+    def issues(self, version):
+        return self._issues
+
+    def tried(self, i):
+        return i["number"] in self._tried
+
+    def module_exists(self, module, version):
+        return True
+
+    def active_runs(self, workflow):
+        return self._active
+
+    def runs_today(self, workflow):
+        return self._today
+
+    def dispatch(self, workflow, ref, number, token):
+        self.dispatched.append((workflow, ref, number, token))
+
+
+class TestRun(unittest.TestCase):
+    def run_queue(self, fake, *argv):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {
+                "REPO": "terrabit-solutions/bitshop",
+                "GITHUB_TOKEN": "read",
+                "DISPATCH_TOKEN": "write",
+                "GITHUB_STEP_SUMMARY": os.path.join(tmp, "summary"),
+                "GITHUB_OUTPUT": os.path.join(tmp, "output"),
+            }
+            with mock.patch.dict(os.environ, env), mock.patch.object(queue, "GitHub", lambda repo, token: fake), \
+                    mock.patch("sys.stdout"):
+                queue.main(list(argv))
+            read = lambda name: Path(env[name]).read_text() if Path(env[name]).exists() else ""
+            return read("GITHUB_STEP_SUMMARY"), read("GITHUB_OUTPUT")
+
+    def test_idle_dispatches_one(self):
+        fake = FakeGitHub([issue(7, "[a] x", ("bug", "19.0", "P2")), issue(8, "[a] y", ("bug", "19.0", "P1"))], today=3)
+        summary, output = self.run_queue(fake)
+        self.assertEqual(fake.dispatched, [("hefaistos.yml", "19.0", 8, "write")])
+        self.assertIn("issue=8", output)
+        self.assertIn("#8 P1", summary)
+        self.assertIn("3 din 10", summary)
+
+    def test_busy_does_nothing(self):
+        fake = FakeGitHub([issue(7, "[a] x")], active=[{"id": 1, "html_url": "u"}])
+        summary, output = self.run_queue(fake)
+        self.assertEqual(fake.dispatched, [])
+        self.assertIn("lucrează", summary)
+        self.assertIn("issue=\n", output)
+
+    def test_daily_limit_does_nothing(self):
+        fake = FakeGitHub([issue(7, "[a] x")], today=10)
+        summary, _ = self.run_queue(fake)
+        self.assertEqual(fake.dispatched, [])
+        self.assertIn("Plafonul", summary)
+
+    def test_empty_queue(self):
+        fake = FakeGitHub([issue(7, "[a] x")], tried={7})
+        summary, _ = self.run_queue(fake)
+        self.assertEqual(fake.dispatched, [])
+        self.assertIn("goală", summary)
+
+    def test_dry_run_starts_nothing(self):
+        fake = FakeGitHub([issue(n, f"[a] {n}") for n in range(1, 8)], active=[{"id": 1, "html_url": "u"}])
+        with mock.patch("builtins.print") as printed:
+            self.run_queue(fake, "--dry-run", "--nights", "2", "--per-night", "3")
+        self.assertEqual(fake.dispatched, [])
+        text = printed.call_args[0][0]
+        self.assertIn("Noaptea 2", text)
+        self.assertIn("#6", text)
+        self.assertNotIn("#7", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
