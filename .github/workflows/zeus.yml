@@ -1,18 +1,18 @@
 name: zeus
 
 # Zeus, the coordinator of the agents. First task: Hefaistos's queue. New bug issues start
-# Hefaistos by themselves; the old ones never do. On a schedule (the suite's caller, at
-# night, so it does not compete with Tibi and Argus for the Claude subscription and the
-# runners), zeus/queue.py looks whether Hefaistos is idle (no run of its workflow queued or
+# Hefaistos by themselves; the old ones never do. When a Hefaistos run ends and every 30
+# minutes of the night (the suite's caller; only inside `window`, so it does not compete
+# with Tibi and Argus for the Claude subscription and the runners, and at most `night-limit`
+# issues a night), zeus/queue.py looks whether Hefaistos is idle (no run of its workflow queued or
 # in progress, the daily limit of automatic reproductions not reached) and, if so, starts it
 # on one issue through workflow_dispatch: open, "bug" + the version label, "[module]" in the
 # title, no "no-repro", never tried (no comment with Hefaistos's marker); P1, P2, P3, then
 # the oldest. One issue a run. No AI.
 #
-# The read checks use the caller's token; only the dispatch uses a Hefaistos Terrabit app
-# token with "actions: write" on the suite, so the run it starts has the app as its sender
-# (gate.py accepts it through trusted-dispatchers). A dispatch made with GITHUB_TOKEN would
-# start no run at all.
+# Everything uses the caller's GITHUB_TOKEN: a workflow_dispatch is the one event that token
+# may start in its own repository. The run it starts has github-actions[bot] as its sender,
+# which gate.py accepts through trusted-dispatchers.
 
 on:
   workflow_call:
@@ -33,6 +33,14 @@ on:
         description: The daily limit of automatic reproductions of the Hefaistos caller (as its daily-limit).
         type: number
         default: 10
+      window:
+        description: Hours of the night (Romanian time, from-to) when Zeus may start Hefaistos.
+        type: string
+        default: "20-05"
+      night-limit:
+        description: Most issues Zeus hands to Hefaistos in one night.
+        type: number
+        default: 3
       dry-run:
         description: Only say what would be chosen (the summary), start nothing.
         type: boolean
@@ -41,12 +49,17 @@ on:
 jobs:
   queue:
     if: vars.HEFAISTOS_APP_CLIENT_ID != ''
+    # One Zeus at a time per suite: the end of a Hefaistos run and the half-hour may fire
+    # together; the second waits and then sees the run the first one started.
+    concurrency:
+      group: zeus-hefaistos-${{ github.repository }}
+      cancel-in-progress: false
     runs-on: ["self-hosted", "linux", "agents"]
     timeout-minutes: 10
     permissions:
       contents: read
       issues: read
-      actions: read
+      actions: write
     steps:
       - name: Checkout the Zeus script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,23 +70,16 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
           sparse-checkout: zeus
-      - name: Hefaistos token, for the dispatch
-        if: ${{ !inputs.dry-run }}
-        id: app
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        with:
-          client-id: ${{ vars.HEFAISTOS_APP_CLIENT_ID }}
-          private-key: ${{ secrets.HEFAISTOS_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-actions: write
       - name: Choose and dispatch
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          DISPATCH_TOKEN: ${{ steps.app.outputs.token }}
+          DISPATCH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           VERSION: ${{ inputs.version }}
           WORKFLOW: ${{ inputs.workflow }}
           DAILY_LIMIT: ${{ inputs.daily-limit }}
+          WINDOW: ${{ inputs.window }}
+          NIGHT_LIMIT: ${{ inputs.night-limit }}
           DRY_RUN: ${{ inputs.dry-run }}
         run: |
           if [ "$DRY_RUN" = "true" ]; then
