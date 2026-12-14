@@ -48,6 +48,10 @@ on:
         description: Bots whose new issues start a reproduction like a member's (comma separated logins).
         type: string
         default: "tibi-terrabit[bot]"
+      trusted-dispatchers:
+        description: Bots that may start a reproduction through workflow_dispatch (Zeus's queue dispatches with the Hefaistos app token).
+        type: string
+        default: "hefaistos-terrabit[bot]"
       postgres-image:
         type: string
         default: postgres:13.0
@@ -86,6 +90,7 @@ jobs:
           DAILY_LIMIT: ${{ inputs.daily-limit }}
           VERSIONS: ${{ inputs.versions }}
           TRUSTED_BOTS: ${{ inputs.trusted-bots }}
+          TRUSTED_DISPATCHERS: ${{ inputs.trusted-dispatchers }}
         run: python3 -I .ci-agents/hefaistos/gate.py
       # Only when someone expects a run (label "repro", daily limit reached, title or branch
       # not usable): the reason goes on the issue.

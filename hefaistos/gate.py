@@ -14,14 +14,15 @@ A run starts on:
     so it bypasses the daily limit). Ignored right after the issue was opened with the
     label: the "opened" event of the same issue takes it;
   - workflow_dispatch with the input "issue" (its number): "Run workflow" in Actions, or
-    `gh workflow run hefaistos.yml -f issue=N`. A manual start like "repro".
+    `gh workflow run hefaistos.yml -f issue=N`. A manual start like "repro". By someone with
+    write access, or by one of TRUSTED_DISPATCHERS (Zeus's queue, with the app's token).
 "no-repro" excludes the issue. The module comes from the title "[module] behaviour" and
 must exist on the version branch, with the suite's .github/mentor/install.sh and
 private_repos.sh (the installation the job reuses).
 
 Environment: GITHUB_TOKEN (contents/issues/actions read), GITHUB_REPOSITORY,
 GITHUB_RUN_ID, WORKFLOW_REF (the caller's github.workflow_ref), DAILY_LIMIT,
-TRUSTED_BOTS (comma separated logins), VERSIONS (comma separated, in order of preference).
+TRUSTED_BOTS and TRUSTED_DISPATCHERS (comma separated logins), VERSIONS (comma separated, in order of preference).
 """
 
 import datetime
@@ -121,7 +122,12 @@ def main():
         stop("label no-repro")
 
     manual = False
-    if action == "dispatch":
+    trusted_dispatchers = {b.strip() for b in os.environ.get("TRUSTED_DISPATCHERS", "").split(",") if b.strip()}
+    if action == "dispatch" and sender in trusted_dispatchers:
+        # Zeus's queue (zeus/queue.py) dispatches with the app's token: a bot has no
+        # collaborator permission, the app's "actions: write" on the suite is the check.
+        manual = True
+    elif action == "dispatch":
         permission = api(f"repos/{REPO}/collaborators/{urllib.parse.quote(sender)}/permission", allow_404=True)
         if not permission or permission.get("permission") not in ("admin", "maintain", "write"):
             stop(f"{sender} has no write access")
