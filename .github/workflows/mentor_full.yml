@@ -14,6 +14,12 @@ name: mentor-full
 on:
   workflow_call:
     inputs:
+      checker-model:
+        description: >-
+          Model of Mentor's checker: "auto" (Opus when a module is accounting, by suite, name
+          or depends, see mentor/checker_model.py; Sonnet otherwise), "opus" or "sonnet".
+        type: string
+        default: auto
       agents-ref:
         description: Branch or tag of terrabit-solutions/ci-agents for the scripts (the rules follow terrabit-claude main).
         type: string
@@ -409,6 +415,16 @@ jobs:
             exit 0
           fi
           echo "count=${COUNT:-0}" >> "$GITHUB_OUTPUT"
+      # Opus only when a module is accounting (RO notes, accounts, legal basis); Sonnet otherwise.
+      - name: The checker's model
+        id: model
+        if: steps.select.outputs.count != '0'
+        env:
+          REPO_NAME: ${{ github.event.repository.name }}
+          OVERRIDE: ${{ inputs.checker-model }}
+        run: |
+          python3 -I .ci-agents/mentor/checker_model.py .mentor-modules.json \
+            --repo "$REPO_NAME" --override "$OVERRIDE" >> "$GITHUB_OUTPUT"
       # the references of Pacioli do not depend on the Odoo version: one branch, main
       - name: Checkout the RO accounting reference
         if: steps.select.outputs.count != '0'
@@ -532,7 +548,7 @@ jobs:
             și respectă-l întocmai; modulele sunt în `.mentor-modules.json`.
             Rolul tău: **verificatorul**. Auditează fișele și scrie `.mentor-verify.json`.
           claude_args: |
-            --model opus
+            --model ${{ steps.model.outputs.model || 'opus' }}
             --max-turns 150
             --allowedTools "Read(./**),Grep(./**),Glob(./**),Edit(./.mentor-verify.json),Write(./.mentor-verify.json),Bash(ls:*)"
             --disallowedTools "Read(~/.*),Read(~/.*/**),Read(~/runner-*/.*),Read(//etc/**),Read(//proc/**),Read(//root/**)"
@@ -605,7 +621,7 @@ jobs:
             și respectă-l întocmai; modulele sunt în `.mentor-modules.json`.
             Rolul tău: **verificatorul**, din nou, după corecturile din tura 1 din 3. Rescrie `.mentor-verify.json`.
           claude_args: |
-            --model opus
+            --model ${{ steps.model.outputs.model || 'opus' }}
             --max-turns 150
             --allowedTools "Read(./**),Grep(./**),Glob(./**),Edit(./.mentor-verify.json),Write(./.mentor-verify.json),Bash(ls:*)"
             --disallowedTools "Read(~/.*),Read(~/.*/**),Read(~/runner-*/.*),Read(//etc/**),Read(//proc/**),Read(//root/**)"
@@ -678,7 +694,7 @@ jobs:
             și respectă-l întocmai; modulele sunt în `.mentor-modules.json`.
             Rolul tău: **verificatorul**, din nou, după corecturile din tura 2 din 3. Rescrie `.mentor-verify.json`.
           claude_args: |
-            --model opus
+            --model ${{ steps.model.outputs.model || 'opus' }}
             --max-turns 150
             --allowedTools "Read(./**),Grep(./**),Glob(./**),Edit(./.mentor-verify.json),Write(./.mentor-verify.json),Bash(ls:*)"
             --disallowedTools "Read(~/.*),Read(~/.*/**),Read(~/runner-*/.*),Read(//etc/**),Read(//proc/**),Read(//root/**)"
@@ -751,7 +767,7 @@ jobs:
             și respectă-l întocmai; modulele sunt în `.mentor-modules.json`.
             Rolul tău: **verificatorul**, din nou, după corecturile din tura 3 din 3. Rescrie `.mentor-verify.json`.
           claude_args: |
-            --model opus
+            --model ${{ steps.model.outputs.model || 'opus' }}
             --max-turns 150
             --allowedTools "Read(./**),Grep(./**),Glob(./**),Edit(./.mentor-verify.json),Write(./.mentor-verify.json),Bash(ls:*)"
             --disallowedTools "Read(~/.*),Read(~/.*/**),Read(~/runner-*/.*),Read(//etc/**),Read(//proc/**),Read(//root/**)"
