@@ -54,6 +54,9 @@ on:
 
 jobs:
   gate:
+    # Nothing runs until the Hefaistos Terrabit app is set up (org variable and secret):
+    # without its token the reproduction could not be published and would be paid for nothing.
+    if: vars.HEFAISTOS_APP_CLIENT_ID != ''
     runs-on: ["self-hosted", "linux", "agents"]
     timeout-minutes: 10
     permissions:
