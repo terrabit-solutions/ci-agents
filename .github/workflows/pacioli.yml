@@ -305,8 +305,9 @@ jobs:
           github_token: ${{ steps.app.outputs.token }}
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
           path_to_claude_code_executable: ${{ steps.claude.outputs.path }}
-          # Argus adds the label with its app token: the action refuses bot-started runs otherwise.
-          allowed_bots: argus-terrabit
+          # Argus adds the label with its app token, and Hefaistos opens its repro PRs with the
+          # label already set: the action refuses bot-started runs otherwise.
+          allowed_bots: argus-terrabit,hefaistos-terrabit
           prompt: |
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ github.event.pull_request.number }}
