@@ -282,7 +282,8 @@ jobs:
           PY
           printf '.hefaistos/\n.ci-agents/\n' >> .git/info/exclude
           # Odoo's sources, read-only, for Claude to tell a bug of the module from one of Odoo.
-          src=$(python3 -c 'import odoo, os; print(os.path.dirname(os.path.dirname(odoo.__file__)))')
+          # odoo is a namespace package in the OCA image (no __file__): go through odoo.release.
+          src=$(python3 -c 'import os, odoo.release; print(os.path.dirname(os.path.dirname(os.path.abspath(odoo.release.__file__))))')
           echo "$src" > .hefaistos/odoo_src
           echo "odoo_src=$src" >> "$GITHUB_OUTPUT"
           echo "Odoo sources: $src"
@@ -379,7 +380,9 @@ jobs:
       # The verdict: the workflow runs the test one last time and decides, whatever
       # Claude reported (check_result.py).
       - name: Verdict
-        if: always()
+        # Only when Claude got to work: a setup failure leaves no result.json,
+        # and publish then posts a technical-failure comment, not "not reproduced".
+        if: always() && steps.claude.outcome != 'skipped'
         shell: bash
         run: |
           set -o pipefail
@@ -396,7 +399,7 @@ jobs:
           {
             echo "## Hefaistos: #$NUMBER, \`$MODULE\` pe $VERSION"
             echo
-            python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(f"Verdict: **{r[\"verdict\"]}** (Claude: {r[\"claimed\"]}, ultima rulare: {r[\"outcome\"]}, {r[\"detail\"]})")' "$out/result.json"
+            python3 -I -c 'import json,sys; print("Verdict: **%(verdict)s** (Claude: %(claimed)s, ultima rulare: %(outcome)s, %(detail)s)" % json.load(open(sys.argv[1])))' "$out/result.json"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the result
         if: always()
