@@ -6,6 +6,8 @@ name: zeus-watch
 #   tibi    (terrabit-solutions/tibi, when a run of tibi.yml ends): New tickets left unseen
 #           after a run (MAXIM reached) -> Tibi again at once, inside its window, unless it
 #           made no progress on them since Zeus's last restart or the daily limit is reached.
+#           Odoo (terrabit_zeus_events) also dispatches it: `event` ticket-new wakes Zeus at
+#           once, ticket-reply with `tickets` queues the customers' replies for Tibi's review.
 #   hermes  (terrabit-solutions/hermes, every 20 minutes): a suite branch got commits after
 #           Hermes's last real run, settled for `settle` minutes, and that run is at least
 #           `gap` minutes old -> Hermes (dry_run=false).
@@ -31,6 +33,14 @@ on:
         default: ""
       start:
         description: "tibi: the caller's TIBI_START_DATE (4 days ago when empty, as tibi.yml)."
+        type: string
+        default: ""
+      event:
+        description: "tibi: what woke Zeus, from Odoo: ticket-new, or ticket-reply with tickets; empty at the end of a run."
+        type: string
+        default: ""
+      tickets:
+        description: "tibi: the tickets of a ticket-reply event (ids, comma separated)."
         type: string
         default: ""
       daily-limit:
@@ -115,6 +125,9 @@ jobs:
           START: ${{ inputs.start }}
           SEEN_FILE: .tibi-state/seen.txt
           STATE_FILE: .zeus-state/tibi.txt
+          REPLIES_FILE: .zeus-state/replies.txt
+          EVENT: ${{ inputs.event }}
+          TICKETS: ${{ inputs.tickets }}
           TIBI_LIMIT: ${{ inputs.daily-limit }}
           READ_TOKEN: ${{ steps.suites.outputs.token }}
           SUITES: ${{ inputs.suites }}
@@ -122,7 +135,7 @@ jobs:
           SETTLE: ${{ inputs.settle }}
           GAP: ${{ inputs.gap }}
         run: python3 -I .ci-agents/zeus/watch.py ${{ inputs.agent }} ${{ inputs.dry-run && '--dry-run' || '' }}
-      - name: Remember what Zeus restarted Tibi on
+      - name: Remember what Zeus restarted Tibi on and the replies still waiting
         if: inputs.agent == 'tibi' && steps.watch.outputs.dispatched == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

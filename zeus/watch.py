@@ -14,6 +14,11 @@ tibi   - when a run of tibi.yml ends. The VPS cron starts Tibi every 30 minutes 
          (task=noi, programat=true: TIBI_ENABLED and TIBI_LEVEL still apply). It does not
          when the tickets left are the same ones it started Tibi on last time (Tibi made
          no progress on them: a person looks), nor past TIBI_LIMIT restarts a day.
+         Customer replies: Odoo (terrabit_zeus_events) dispatches this workflow with
+         EVENT=ticket-reply and TICKETS, the open tickets a customer answered on. They wait
+         in REPLIES_FILE until Tibi is free, then go to Tibi's review (task=revizuire with
+         those tickets, at most REPLIES_PER_RUN), after the New tickets. EVENT=ticket-new
+         only wakes Zeus: it counts the New tickets itself.
 hermes - every 20 minutes. When a suite branch Hermes follows got a commit after the start
          of Hermes's last real run (successful, or failed on some customer repositories), that commit is at least SETTLE minutes old (merges
          come in bursts) and the last run is at least GAP minutes old (each push rebuilds
@@ -65,6 +70,32 @@ def tibi_left(work_text, seen, start):
         if len(cells) >= 8 and cells[1] == "New" and re.fullmatch(r"#\d+", cells[0]) and cells[6] >= start:
             left.add(int(cells[0][1:]))
     return left - seen
+
+
+def tibi_open(work_text):
+    """Ids of the open tickets past New in the work list (where a customer reply matters)."""
+    out = set()
+    for line in (work_text or "").splitlines():
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) >= 8 and re.fullmatch(r"#\d+", cells[0]) and cells[1] != "New":
+            out.add(int(cells[0][1:]))
+    return out
+
+
+def tibi_next(now, enabled, active, left, last, replies, restarts_today, limit, per_run=5):
+    """(task: "noi" | "revizuire" | None, tickets, reason): New tickets first, then replies."""
+    go, reason = tibi_decide(now, enabled, active, left, last, restarts_today, limit)
+    if go:
+        return "noi", sorted(left), reason
+    blocked = not left or left == last  # nothing New for Tibi: the replies may go
+    if not replies:
+        return None, [], reason
+    if not blocked or enabled != "true" or not tibi_window(now) or active:
+        return None, [], f"{reason}; răspunsurile clienților așteaptă: {ids(replies)}"
+    if restarts_today >= limit:
+        return None, [], f"plafonul zilnic de reporniri e atins ({restarts_today} din {limit}); răspunsurile clienților așteaptă: {ids(replies)}"
+    tickets = sorted(replies)[:per_run]
+    return "revizuire", tickets, f"clienții au răspuns pe {ids(tickets)}"
 
 
 def tibi_decide(now, enabled, active, left, last, restarts_today, limit):
@@ -167,30 +198,56 @@ def read_ids(path):
 # --- the agents -------------------------------------------------------------------------
 
 
+def write_ids(path, numbers):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w") as handle:
+        handle.write("".join(f"{n}\n" for n in sorted(numbers)))
+
+
 def run_tibi(now, dry_run):
     repo = os.environ["REPO"]
     start = os.environ.get("START") or (now.date() - datetime.timedelta(days=4)).isoformat()
-    left = tibi_left(mcp("helpdesk_work_tickets", limit=200), read_ids(os.environ.get("SEEN_FILE")), start)
+    work = mcp("helpdesk_work_tickets", limit=200)
+    left = tibi_left(work, read_ids(os.environ.get("SEEN_FILE")), start)
     state = os.environ.get("STATE_FILE", ".zeus-state/tibi.txt")
+    replies_file = os.environ.get("REPLIES_FILE", ".zeus-state/replies.txt")
     last = read_ids(state)
+    waiting = read_ids(replies_file)
+    if os.environ.get("EVENT") == "ticket-reply":
+        waiting |= {int(x) for x in re.findall(r"\d+", os.environ.get("TICKETS", ""))}
+    # A ticket closed or back to New in the meantime needs no review any more.
+    replies = waiting & tibi_open(work)
     midnight = datetime.datetime.combine(now.astimezone(RO).date(), datetime.time(0), RO).astimezone(UTC)
     query = urllib.parse.urlencode({"created": f">={midnight.isoformat()[:19]}Z", "event": "workflow_dispatch", "per_page": 100})
     runs = gh(f"repos/{repo}/actions/workflows/tibi.yml/runs?{query}")["workflow_runs"]
     restarts = sum(1 for r in runs if (r.get("triggering_actor") or {}).get("login") == ZEUS)
     limit = int(os.environ.get("TIBI_LIMIT", "10"))
-    go, reason = tibi_decide(now, os.environ.get("TIBI_ENABLED", ""), active_runs(repo, "tibi.yml"), left, last, restarts, limit)
-    lines = ["## Zeus: veghea lui Tibi", "", f"Tichete New nevăzute de la {start}: {ids(left)}.", ""]
-    if go and not dry_run:
-        dispatch(repo, "tibi.yml", "main", {"task": "noi", "programat": "true"})
-        os.makedirs(os.path.dirname(state) or ".", exist_ok=True)
-        with open(state, "w") as handle:
-            handle.write("\n".join(map(str, sorted(left))) + "\n")
-        lines.append(f"Îl repornesc pe Tibi: {reason}. Reporniri azi: {restarts + 1} din {limit}.")
-        output("dispatched=true")
-    elif go:
-        lines.append(f"Simulare: l-aș reporni pe Tibi, {reason}.")
+    task, tickets, reason = tibi_next(
+        now, os.environ.get("TIBI_ENABLED", ""), active_runs(repo, "tibi.yml"), left, last, replies, restarts, limit,
+        int(os.environ.get("REPLIES_PER_RUN", "5")),
+    )
+    event = os.environ.get("EVENT") or "sfârșitul unei rulări"
+    lines = [
+        "## Zeus: veghea lui Tibi",
+        "",
+        f"Trezit de: {event}. Tichete New nevăzute de la {start}: {ids(left)}. Răspunsuri de revizuit: {ids(replies)}.",
+        "",
+    ]
+    if task and not dry_run:
+        if task == "noi":
+            dispatch(repo, "tibi.yml", "main", {"task": "noi", "programat": "true"})
+            write_ids(state, left)
+        else:
+            dispatch(repo, "tibi.yml", "main", {"task": "revizuire", "tickets": ",".join(map(str, tickets)), "programat": "true"})
+            replies -= set(tickets)
+        lines.append(f"Îl pornesc pe Tibi ({task}): {reason}. Reporniri azi: {restarts + 1} din {limit}.")
+    elif task:
+        lines.append(f"Simulare: l-aș porni pe Tibi ({task}), {reason}.")
     else:
         lines.append(f"Nu pornesc nimic: {reason}.")
+    if not dry_run and (task or replies != read_ids(replies_file)):
+        write_ids(replies_file, replies)
+        output("dispatched=true")
     return lines
 
 
