@@ -15,7 +15,7 @@ A run starts on:
     label: the "opened" event of the same issue takes it;
   - workflow_dispatch with the input "issue" (its number): "Run workflow" in Actions, or
     `gh workflow run hefaistos.yml -f issue=N`. A manual start like "repro". By someone with
-    write access, or by one of TRUSTED_DISPATCHERS (Zeus's queue, with the app's token).
+    write access, or by one of TRUSTED_DISPATCHERS (Zeus's queue, with the suite's token).
 "no-repro" excludes the issue. The module comes from the title "[module] behaviour" and
 must exist on the version branch, with the suite's .github/mentor/install.sh and
 private_repos.sh (the installation the job reuses).
@@ -124,8 +124,8 @@ def main():
     manual = False
     trusted_dispatchers = {b.strip() for b in os.environ.get("TRUSTED_DISPATCHERS", "").split(",") if b.strip()}
     if action == "dispatch" and sender in trusted_dispatchers:
-        # Zeus's queue (zeus/queue.py) dispatches with the app's token: a bot has no
-        # collaborator permission, the app's "actions: write" on the suite is the check.
+        # Zeus's queue (zeus/queue.py) dispatches with the suite's GITHUB_TOKEN: a bot has
+        # no collaborator permission; only a workflow of the suite can use that token.
         manual = True
     elif action == "dispatch":
         permission = api(f"repos/{REPO}/collaborators/{urllib.parse.quote(sender)}/permission", allow_404=True)

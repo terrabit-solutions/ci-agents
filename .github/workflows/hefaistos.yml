@@ -49,9 +49,9 @@ on:
         type: string
         default: "tibi-terrabit[bot]"
       trusted-dispatchers:
-        description: Bots that may start a reproduction through workflow_dispatch (Zeus's queue dispatches with the Hefaistos app token).
+        description: Bots that may start a reproduction through workflow_dispatch (Zeus's queue dispatches with the caller's GITHUB_TOKEN, as github-actions[bot]).
         type: string
-        default: "hefaistos-terrabit[bot]"
+        default: "github-actions[bot],hefaistos-terrabit[bot]"
       postgres-image:
         type: string
         default: postgres:13.0

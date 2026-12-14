@@ -1,0 +1,130 @@
+name: zeus-watch
+
+# Zeus keeps an agent going until it has nothing left to do (zeus/watch.py, no AI). Called
+# from the agent's own repository, so the caller's GITHUB_TOKEN may dispatch the agent's
+# workflow (workflow_dispatch is the one event that token may start):
+#   tibi    (terrabit-solutions/tibi, when a run of tibi.yml ends): New tickets left unseen
+#           after a run (MAXIM reached) -> Tibi again at once, inside its window, unless it
+#           made no progress on them since Zeus's last restart or the daily limit is reached.
+#   hermes  (terrabit-solutions/hermes, every 20 minutes): a suite branch got commits after
+#           Hermes's last real run, settled for `settle` minutes, and that run is at least
+#           `gap` minutes old -> Hermes (dry_run=false).
+
+on:
+  workflow_call:
+    inputs:
+      agent:
+        description: tibi or hermes.
+        type: string
+        required: true
+      agents-ref:
+        description: Branch or tag of terrabit-solutions/ci-agents for the script.
+        type: string
+        default: main
+      enabled:
+        description: The caller's TIBI_ENABLED or HERMES_ENABLED.
+        type: string
+        default: ""
+      tibi-level:
+        description: "tibi: the caller's TIBI_LEVEL (which seen.txt cache to read)."
+        type: string
+        default: ""
+      start:
+        description: "tibi: the caller's TIBI_START_DATE (4 days ago when empty, as tibi.yml)."
+        type: string
+        default: ""
+      daily-limit:
+        description: "tibi: most restarts a day."
+        type: number
+        default: 10
+      suites:
+        description: "hermes: the suites whose branches it follows (owner/repo, comma separated)."
+        type: string
+        default: "terrabit-solutions/terrabit,terrabit-solutions/l10n_ro_ent,terrabit-solutions/bitshop,terrabit-solutions/bitshop_ent,terrabit-solutions/bitshop_delivery,terrabit-solutions/bitshop_marketplace,terrabit-solutions/bitshop_vendor"
+      branches:
+        description: "hermes: the suite branches it follows."
+        type: string
+        default: "18.0,19.0"
+      settle:
+        description: "hermes: minutes a new commit waits, so merges that come together go together."
+        type: number
+        default: 15
+      gap:
+        description: "hermes: least minutes between two runs (each push rebuilds the customers' dev branches)."
+        type: number
+        default: 60
+      dry-run:
+        description: Only the run summary, start nothing.
+        type: boolean
+        default: false
+
+jobs:
+  watch:
+    runs-on: ["self-hosted", "linux", "agents"]
+    timeout-minutes: 10
+    # One Zeus at a time per agent: two ends of runs close together wait for each other.
+    concurrency:
+      group: zeus-watch-${{ inputs.agent }}-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout the Zeus script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: terrabit-solutions/ci-agents
+          ref: ${{ inputs.agents-ref }}
+          path: .ci-agents
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: zeus
+      - name: Restore the tickets Tibi saw
+        if: inputs.agent == 'tibi'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tibi-state
+          key: tibi-seen-${{ inputs.tibi-level || 'simulare' }}-zeus-${{ github.run_id }}
+          restore-keys: tibi-seen-${{ inputs.tibi-level || 'simulare' }}-
+      - name: Restore what Zeus restarted Tibi on last time
+        if: inputs.agent == 'tibi'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .zeus-state
+          key: zeus-tibi-${{ github.run_id }}
+          restore-keys: zeus-tibi-
+      # Argus Terrabit app, read-only: the heads of the private suites.
+      - name: Read token (suites)
+        if: inputs.agent == 'hermes'
+        id: suites
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: Iv23liGeN7tupqZ8jQoZ # Argus Terrabit, public Client ID
+          private-key: ${{ secrets.ARGUS_APP_PRIVATE_KEY }}
+          owner: terrabit-solutions
+          permission-contents: read
+      - name: Watch ${{ inputs.agent }}
+        id: watch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          MCP_URL: https://www.terrabit.ro/mcp
+          MCP_KEY: ${{ inputs.agent == 'tibi' && secrets.TIBI_MCP_KEY || '' }}
+          TIBI_ENABLED: ${{ inputs.enabled }}
+          HERMES_ENABLED: ${{ inputs.enabled }}
+          START: ${{ inputs.start }}
+          SEEN_FILE: .tibi-state/seen.txt
+          STATE_FILE: .zeus-state/tibi.txt
+          TIBI_LIMIT: ${{ inputs.daily-limit }}
+          READ_TOKEN: ${{ steps.suites.outputs.token }}
+          SUITES: ${{ inputs.suites }}
+          BRANCHES: ${{ inputs.branches }}
+          SETTLE: ${{ inputs.settle }}
+          GAP: ${{ inputs.gap }}
+        run: python3 -I .ci-agents/zeus/watch.py ${{ inputs.agent }} ${{ inputs.dry-run && '--dry-run' || '' }}
+      - name: Remember what Zeus restarted Tibi on
+        if: inputs.agent == 'tibi' && steps.watch.outputs.dispatched == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .zeus-state
+          key: zeus-tibi-${{ github.run_id }}

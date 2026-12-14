@@ -100,8 +100,22 @@ class TestChoice(unittest.TestCase):
         self.assertEqual(seen, [1, 2])
 
 
+class TestWindow(unittest.TestCase):
+    def at(self, text):
+        import datetime
+        return queue.window_start(datetime.datetime.fromisoformat(text), "20-05")
+
+    def test_over_midnight(self):
+        # winter: Romania is UTC+2
+        self.assertEqual(self.at("2026-12-14T19:30:00+00:00").isoformat(), "2026-12-14T20:00:00+02:00")
+        self.assertEqual(self.at("2026-12-15T01:00:00+00:00").isoformat(), "2026-12-14T20:00:00+02:00")
+        self.assertIsNone(self.at("2026-12-15T03:30:00+00:00"))
+        self.assertIsNone(self.at("2026-12-14T12:00:00+00:00"))
+
+
 class FakeGitHub:
-    def __init__(self, issues=(), active=(), today=0, tried=()):
+    def __init__(self, issues=(), active=(), today=0, tried=(), runs=()):
+        self._runs = list(runs)
         self._issues = list(issues)
         self._active = list(active)
         self._today = today
@@ -123,12 +137,15 @@ class FakeGitHub:
     def runs_today(self, workflow):
         return self._today
 
+    def runs_since(self, workflow, since):
+        return self._runs
+
     def dispatch(self, workflow, ref, number, token):
         self.dispatched.append((workflow, ref, number, token))
 
 
 class TestRun(unittest.TestCase):
-    def run_queue(self, fake, *argv):
+    def run_queue(self, fake, *argv, now="2026-12-14T21:00:00+00:00"):
         with tempfile.TemporaryDirectory() as tmp:
             env = {
                 "REPO": "terrabit-solutions/bitshop",
@@ -136,6 +153,8 @@ class TestRun(unittest.TestCase):
                 "DISPATCH_TOKEN": "write",
                 "GITHUB_STEP_SUMMARY": os.path.join(tmp, "summary"),
                 "GITHUB_OUTPUT": os.path.join(tmp, "output"),
+                "NOW": now,
+                "DISPATCH_WAIT": "0",
             }
             with mock.patch.dict(os.environ, env), mock.patch.object(queue, "GitHub", lambda repo, token: fake), \
                     mock.patch("sys.stdout"):
@@ -169,6 +188,24 @@ class TestRun(unittest.TestCase):
         summary, _ = self.run_queue(fake)
         self.assertEqual(fake.dispatched, [])
         self.assertIn("goală", summary)
+
+    def test_outside_the_window(self):
+        fake = FakeGitHub([issue(7, "[a] x")])
+        summary, _ = self.run_queue(fake, now="2026-12-14T10:00:00+00:00")
+        self.assertEqual(fake.dispatched, [])
+        self.assertIn("afara ferestrei", summary.replace("ă", "a"))
+
+    def test_night_limit(self):
+        zeus = {"event": "workflow_dispatch", "triggering_actor": {"login": "github-actions[bot]"},
+                "created_at": "2026-12-14T19:00:00Z"}
+        person = dict(zeus, triggering_actor={"login": "dhongu"})
+        fake = FakeGitHub([issue(7, "[a] x")], runs=[zeus, zeus, person])
+        self.run_queue(fake)
+        self.assertEqual(len(fake.dispatched), 1)
+        fake = FakeGitHub([issue(7, "[a] x")], runs=[zeus, zeus, zeus])
+        summary, _ = self.run_queue(fake)
+        self.assertEqual(fake.dispatched, [])
+        self.assertIn("Plafonul nopții", summary)
 
     def test_dry_run_starts_nothing(self):
         fake = FakeGitHub([issue(n, f"[a] {n}") for n in range(1, 8)], active=[{"id": 1, "html_url": "u"}])

@@ -18,9 +18,17 @@ begins with "[module]" (the regex of gate.py), the module present on the version
 no "no-repro" and no comment with Hefaistos's marker (never tried). Order: P1, P2, P3,
 then no priority; at the same priority the oldest first.
 
+Zeus runs when a Hefaistos run ends (workflow_run) and every 30 minutes of the night, so
+the next issue starts as soon as Hefaistos is free. Only inside WINDOW (Romanian time, e.g.
+"20-05": from 20:00 to 05:00), and at most NIGHT_LIMIT issues a night: the dispatches made
+by DISPATCHERS since the window opened.
+
 Environment: GITHUB_TOKEN (issues, contents, actions read on REPO), REPO (owner/name),
-DISPATCH_TOKEN (actions write; only without --dry-run), VERSION (default 19.0),
-WORKFLOW (default hefaistos.yml), DAILY_LIMIT (default 10), GITHUB_STEP_SUMMARY, GITHUB_OUTPUT.
+DISPATCH_TOKEN (actions write; only without --dry-run; the caller's GITHUB_TOKEN may
+dispatch a workflow of its own repository), VERSION (default 19.0), WORKFLOW (default
+hefaistos.yml), DAILY_LIMIT (default 10), WINDOW (default 20-05), NIGHT_LIMIT (default 3),
+DISPATCHERS (default github-actions[bot],hefaistos-terrabit[bot]), NOW (ISO time, tests),
+GITHUB_STEP_SUMMARY, GITHUB_OUTPUT.
 """
 
 import argparse
@@ -32,7 +40,9 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from zoneinfo import ZoneInfo
 
+RO = ZoneInfo("Europe/Bucharest")
 MARKER = "<!-- hefaistos -->"
 TITLE = re.compile(r"\s*(?:TEST\b[\s:-]*)?\[([a-z0-9_]+)\]")
 PRIORITIES = ("P1", "P2", "P3")
@@ -106,6 +116,31 @@ def label_of(issue):
     return PRIORITIES[rank] if rank < len(PRIORITIES) else "fără prioritate"
 
 
+def window_start(now, window):
+    """When the window that holds now opened (aware), or None outside it. window: "20-05"."""
+    start, end = (int(h) for h in window.split("-"))
+    local = now.astimezone(RO)
+    opened = local.replace(hour=start, minute=0, second=0, microsecond=0)
+    if start > end:  # over midnight
+        if local.hour >= start:
+            return opened
+        if local.hour < end:
+            return opened - datetime.timedelta(days=1)
+        return None
+    return opened if start <= local.hour < end else None
+
+
+def dispatched_since(runs, since, dispatchers):
+    """Runs started by Zeus (a workflow_dispatch by one of the dispatchers) since the time."""
+    return [
+        r
+        for r in runs
+        if r.get("event") == "workflow_dispatch"
+        and (r.get("triggering_actor") or r.get("actor") or {}).get("login") in dispatchers
+        and datetime.datetime.fromisoformat(r["created_at"].replace("Z", "+00:00")) >= since
+    ]
+
+
 # --- GitHub -----------------------------------------------------------------------------
 
 
@@ -165,6 +200,10 @@ class GitHub:
             runs += data["workflow_runs"]
         return runs
 
+    def runs_since(self, workflow, since):
+        query = urllib.parse.urlencode({"created": f">={since.astimezone(datetime.timezone.utc).isoformat()[:19]}Z"})
+        return list(self.pages(f"repos/{self.repo}/actions/workflows/{workflow}/runs?{query}", key="workflow_runs"))
+
     def runs_today(self, workflow):
         """As gate.py: today's (UTC) issue-event runs whose reproduce job ran."""
         today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
@@ -185,6 +224,15 @@ class GitHub:
 
 
 # --- the run ----------------------------------------------------------------------------
+
+
+def wait_listed(github, workflow, seconds):
+    """Until the dispatched run is listed: the next Zeus run (one at a time) then sees it busy."""
+    import time
+
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline and not github.active_runs(workflow):
+        time.sleep(5)
 
 
 def write(name, text):
@@ -232,6 +280,19 @@ def main(argv=None):
         print("\n".join(summary))
         return 0
 
+    now = datetime.datetime.fromisoformat(os.environ["NOW"]) if os.environ.get("NOW") else datetime.datetime.now(datetime.timezone.utc)
+    window = os.environ.get("WINDOW", "20-05")
+    opened = window_start(now, window)
+    if opened is None:
+        summary.append(f"În afara ferestrei de noapte ({window}, ora României). Nu pornesc nimic.")
+        return finish(summary, number="")
+    night_limit = int(os.environ.get("NIGHT_LIMIT", "3"))
+    dispatchers = {d.strip() for d in os.environ.get("DISPATCHERS", "github-actions[bot],hefaistos-terrabit[bot]").split(",") if d.strip()}
+    tonight = dispatched_since(github.runs_since(workflow, opened), opened, dispatchers)
+    if len(tonight) >= night_limit:
+        summary.append(f"Plafonul nopții e atins: {len(tonight)} din {night_limit} issue-uri date lui Hefaistos de la {opened.strftime('%H:%M')}. Nu pornesc nimic.")
+        return finish(summary, number="")
+
     active = github.active_runs(workflow)
     if active:
         summary.append(
@@ -251,8 +312,9 @@ def main(argv=None):
         return finish(summary, number="", skipped=skipped)
     issue = chosen[0]
     github.dispatch(workflow, os.environ.get("REF", version), issue["number"], os.environ["DISPATCH_TOKEN"])
+    wait_listed(github, workflow, int(os.environ.get("DISPATCH_WAIT", "60")))
     summary += [
-        f"Hefaistos stă degeaba ({done} din {limit} reproduceri automate azi). Pornesc:",
+        f"Hefaistos stă degeaba ({done} din {limit} reproduceri automate azi, {len(tonight) + 1} din {night_limit} în noaptea asta). Pornesc:",
         "",
         f"- {line(issue)}",
         "",
