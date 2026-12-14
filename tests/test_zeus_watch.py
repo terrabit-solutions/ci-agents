@@ -55,6 +55,46 @@ class TestTibi(unittest.TestCase):
                 self.assertIn(word, reason)
 
 
+class TestTibiReplies(unittest.TestCase):
+    def next(self, **kw):
+        args = dict(now=MONDAY_NOON, enabled="true", active=[], left=set(), last=set(), replies={9, 5},
+                    restarts_today=0, limit=10, per_run=5)
+        args.update(kw)
+        return watch.tibi_next(**args)
+
+    def test_open_tickets(self):
+        self.assertEqual(watch.tibi_open(WORK), {4})
+
+    def test_new_tickets_first(self):
+        task, tickets, _ = self.next(left={2})
+        self.assertEqual((task, tickets), ("noi", [2]))
+
+    def test_replies_when_nothing_new(self):
+        task, tickets, reason = self.next()
+        self.assertEqual((task, tickets), ("revizuire", [5, 9]))
+        self.assertIn("#5", reason)
+
+    def test_replies_when_new_tickets_are_stuck(self):
+        task, tickets, _ = self.next(left={2}, last={2})
+        self.assertEqual(task, "revizuire")
+
+    def test_replies_wait(self):
+        for kw in (dict(active=[{"id": 1}]), dict(enabled="false"), dict(restarts_today=10),
+                   dict(now=datetime.datetime(2026, 12, 14, 17, 0, tzinfo=UTC))):
+            task, _, reason = self.next(**kw)
+            self.assertIsNone(task, kw)
+            self.assertIn("așteaptă", reason)
+
+    def test_per_run(self):
+        _, tickets, _ = self.next(replies={1, 2, 3}, per_run=2)
+        self.assertEqual(tickets, [1, 2])
+
+    def test_nothing(self):
+        task, _, reason = self.next(replies=set())
+        self.assertIsNone(task)
+        self.assertIn("nimic de făcut", reason)
+
+
 class TestHermes(unittest.TestCase):
     def decide(self, **kw):
         last = MONDAY_NOON - datetime.timedelta(hours=2)
