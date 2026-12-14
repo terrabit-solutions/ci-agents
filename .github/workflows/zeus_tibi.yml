@@ -1,0 +1,76 @@
+name: zeus-tibi
+
+# Zeus, the coordinator of the agents. Second task: check Tibi, once a working day after
+# its last run. zeus/tibi_check.py, no AI: the New tickets Tibi neither analysed ([TIBI:ANALIZA])
+# nor skipped (seen.txt) after two scheduled runs, today's missing or failed runs of tibi.yml
+# against the VPS cron's slots, and what is left (stale tickets its review has not reached,
+# answers and follow-ups due). The report goes to the run summary and, when there is something
+# to flag, as a comment on one open issue of the caller ("Zeus: verificarea lui Tibi").
+# Called by terrabit-solutions/tibi (the MCP key and the seen.txt cache are there, and the
+# report names customers: it stays in that private repository). The MCP tools it calls only read.
+
+on:
+  workflow_call:
+    inputs:
+      agents-ref:
+        description: Branch or tag of terrabit-solutions/ci-agents for the script.
+        type: string
+        default: main
+      tibi-enabled:
+        description: The caller's TIBI_ENABLED.
+        type: string
+        default: ""
+      tibi-level:
+        description: The caller's TIBI_LEVEL (simulare when empty, as tibi.yml).
+        type: string
+        default: ""
+      start:
+        description: The caller's TIBI_START_DATE (4 days ago when empty, as tibi.yml).
+        type: string
+        default: ""
+      review-days:
+        description: Working days after which a stale ticket's last Tibi review is too old.
+        type: number
+        default: 5
+      dry-run:
+        description: Only the run summary, no comment on the issue.
+        type: boolean
+        default: false
+
+jobs:
+  check:
+    runs-on: ["self-hosted", "linux", "agents"]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - name: Checkout the Zeus script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: terrabit-solutions/ci-agents
+          ref: ${{ inputs.agents-ref }}
+          path: .ci-agents
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: zeus
+      # The tickets Tibi saw, as its own run restores them (the latest cache of its level).
+      - name: Restore the tickets Tibi saw
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tibi-state
+          key: tibi-seen-${{ inputs.tibi-level || 'simulare' }}-zeus-${{ github.run_id }}
+          restore-keys: tibi-seen-${{ inputs.tibi-level || 'simulare' }}-
+      - name: Check Tibi
+        env:
+          MCP_URL: https://www.terrabit.ro/mcp
+          MCP_KEY: ${{ secrets.TIBI_MCP_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TIBI_ENABLED: ${{ inputs.tibi-enabled }}
+          TIBI_LEVEL: ${{ inputs.tibi-level }}
+          START: ${{ inputs.start }}
+          REVIEW_DAYS: ${{ inputs.review-days }}
+          SEEN_FILE: .tibi-state/seen.txt
+        run: python3 -I .ci-agents/zeus/tibi_check.py ${{ inputs.dry-run && '--dry-run' || '' }}
