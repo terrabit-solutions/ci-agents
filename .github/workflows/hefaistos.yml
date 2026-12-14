@@ -124,6 +124,10 @@ jobs:
       cancel-in-progress: false
     runs-on: ["self-hosted", "linux", "odoo"]
     timeout-minutes: 90
+    # Inside a container the default shell is sh; the steps use bash syntax.
+    defaults:
+      run:
+        shell: bash
     permissions:
       contents: read
       issues: read
