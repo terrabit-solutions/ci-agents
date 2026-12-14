@@ -19,9 +19,14 @@ mkdir -p .hefaistos/logs
 n=$(find .hefaistos/logs -name 'run-*.log' | wc -l)
 LOG=".hefaistos/logs/run-$((n + 1)).log"
 ODOO=$(command -v odoo)
+# Only the PG* variables that are set: Odoo 19 reads them as options, and an empty
+# PGPORT fails int("") before Odoo starts.
+pgenv=()
+for v in PGHOST PGPORT PGUSER PGPASSWORD; do
+  [ -n "${!v:-}" ] && pgenv+=("$v=${!v}")
+done
 env -i PATH="$PATH" HOME=/tmp/hefaistos-home LANG=C.UTF-8 \
-  ODOO_RC="$ODOO_RC" PGHOST="${PGHOST:-}" PGPORT="${PGPORT:-}" PGUSER="${PGUSER:-}" \
-  PGPASSWORD="${PGPASSWORD:-}" PGDATABASE="$PGDATABASE" \
+  ODOO_RC="$ODOO_RC" PGDATABASE="$PGDATABASE" ${pgenv[@]+"${pgenv[@]}"} \
   timeout 900 "$ODOO" -d "$PGDATABASE" -u "$MODULE" --test-enable \
     --test-tags "/${MODULE}:${CLASS}" --http-interface=127.0.0.1 \
     --stop-after-init > "$LOG" 2>&1
