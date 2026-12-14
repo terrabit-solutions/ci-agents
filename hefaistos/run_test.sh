@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Runs Hefaistos's reproduction test: the class TestRepro<issue> of the module under test,
+# by updating the module (at_install and post_install tests both run) on the database the
+# job prepared. Called by Claude as `.hefaistos/run_test.sh` (no arguments) and once more by
+# the workflow, which decides the verdict on that last run.
+#
+# The module and the issue number come from .hefaistos/target ("<module> <number>"),
+# written by the workflow. Odoo runs with a clean environment: only what it needs to reach
+# the database, none of the job's tokens. The full log goes to .hefaistos/logs/, the
+# output here is filtered (failures, tracebacks, the summary line).
+set -uo pipefail
+cd "$(dirname "$0")/.."
+read -r MODULE NUMBER < .hefaistos/target
+[[ "$MODULE" =~ ^[a-z0-9_]+$ && "$NUMBER" =~ ^[0-9]+$ ]] || { echo "bad .hefaistos/target"; exit 2; }
+CLASS="TestRepro${NUMBER}"
+FILE="$MODULE/tests/test_repro_${NUMBER}.py"
+[ -f "$FILE" ] || { echo "Missing $FILE: write the test there first."; exit 2; }
+mkdir -p .hefaistos/logs
+n=$(find .hefaistos/logs -name 'run-*.log' | wc -l)
+LOG=".hefaistos/logs/run-$((n + 1)).log"
+ODOO=$(command -v odoo)
+env -i PATH="$PATH" HOME=/tmp/hefaistos-home LANG=C.UTF-8 \
+  ODOO_RC="$ODOO_RC" PGHOST="${PGHOST:-}" PGPORT="${PGPORT:-}" PGUSER="${PGUSER:-}" \
+  PGPASSWORD="${PGPASSWORD:-}" PGDATABASE="$PGDATABASE" \
+  timeout 900 "$ODOO" -d "$PGDATABASE" -u "$MODULE" --test-enable \
+    --test-tags "/${MODULE}:${CLASS}" --http-interface=127.0.0.1 \
+    --stop-after-init > "$LOG" 2>&1
+status=$?
+echo "Log: $LOG (exit $status)"
+grep -nE "(FAIL|ERROR): |Traceback|Error:|AssertionError|failed, [0-9]+ error|Ran [0-9]+ test|tests? .*(passed|failed)|SyntaxError|ImportError|ModuleNotFoundError" "$LOG" | head -n 60
+echo "--- last lines"
+tail -n 40 "$LOG"
+exit $status
