@@ -1,4 +1,4 @@
-"""Tests of mentor/checker_model.py: Opus for accounting modules, Sonnet for the rest.
+"""Tests of mentor/checker_model.py: Opus for accounting or large modules, Sonnet for the rest.
 
 Run from the repository root: python3 -m unittest discover -s tests
 """
@@ -68,6 +68,34 @@ class TestCheckerModel(unittest.TestCase):
         self.module("deltatech_broken", raw="{ not python")
         self.assertEqual(self.choose(["deltatech_broken"]), "opus")
         self.assertEqual(self.choose(["deltatech_missing"]), "opus")
+
+    def lines(self, module: str, rel: str, n: int):
+        path = self.root / module / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x\n" * n, encoding="utf-8")
+
+    def test_large_module_is_strong(self):
+        self.module("deltatech_big_ui", ["web"])
+        self.lines("deltatech_big_ui", "models/a.py", 900)
+        self.lines("deltatech_big_ui", "views/a.xml", 700)
+        self.assertEqual(self.choose(["deltatech_big_ui"]), "opus")
+
+    def test_threshold_is_exclusive(self):
+        self.module("deltatech_mid_ui", ["web"])
+        n = checker_model.LARGE_CODE_LINES - (self.root / "deltatech_mid_ui" / "__manifest__.py").read_text().count("\n")
+        self.lines("deltatech_mid_ui", "models/a.py", n)
+        self.assertEqual(checker_model.code_lines(self.root / "deltatech_mid_ui"), checker_model.LARGE_CODE_LINES)
+        self.assertEqual(self.choose(["deltatech_mid_ui"]), "sonnet")
+
+    def test_tests_and_vendored_files_do_not_count(self):
+        self.module("deltatech_small_ui", ["web"])
+        self.lines("deltatech_small_ui", "models/a.py", 200)
+        self.lines("deltatech_small_ui", "tests/test_a.py", 3000)
+        self.lines("deltatech_small_ui", "migrations/20.0.1.0.0/post-migrate.py", 3000)
+        self.lines("deltatech_small_ui", "static/lib/vendor.xml", 3000)
+        self.lines("deltatech_small_ui", "static/src/js/widget.js", 3000)
+        self.lines("deltatech_small_ui", "i18n/ro.po", 3000)
+        self.assertEqual(self.choose(["deltatech_small_ui"]), "sonnet")
 
     def test_override(self):
         self.module("deltatech_invoice_x", ["account"])

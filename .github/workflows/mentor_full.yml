@@ -17,7 +17,8 @@ on:
       checker-model:
         description: >-
           Model of Mentor's checker: "auto" (Opus when a module is accounting, by suite, name
-          or depends, see mentor/checker_model.py; Sonnet otherwise), "opus" or "sonnet".
+          or depends, or large, over 1,500 lines of Python and XML, see mentor/checker_model.py;
+          Sonnet otherwise), "opus" or "sonnet".
         type: string
         default: auto
       agents-ref:
@@ -415,7 +416,7 @@ jobs:
             exit 0
           fi
           echo "count=${COUNT:-0}" >> "$GITHUB_OUTPUT"
-      # Opus only when a module is accounting (RO notes, accounts, legal basis); Sonnet otherwise.
+      # Opus only when a module is accounting (RO notes, accounts, legal basis) or large; Sonnet otherwise.
       - name: The checker's model
         id: model
         if: steps.select.outputs.count != '0'
