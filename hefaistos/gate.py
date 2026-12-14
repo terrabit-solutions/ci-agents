@@ -12,7 +12,9 @@ A run starts on:
     member of the organization or by one of TRUSTED_BOTS (Tibi), at most DAILY_LIMIT a day;
   - labeled "repro": by someone with write access to the repository (a person's decision,
     so it bypasses the daily limit). Ignored right after the issue was opened with the
-    label: the "opened" event of the same issue takes it.
+    label: the "opened" event of the same issue takes it;
+  - workflow_dispatch with the input "issue" (its number): "Run workflow" in Actions, or
+    `gh workflow run hefaistos.yml -f issue=N`. A manual start like "repro".
 "no-repro" excludes the issue. The module comes from the title "[module] behaviour" and
 must exist on the version branch, with the suite's .github/mentor/install.sh and
 private_repos.sh (the installation the job reuses).
@@ -93,9 +95,20 @@ def runs_today():
 def main():
     event = json.load(open(os.environ["GITHUB_EVENT_PATH"]))
     action = event.get("action")
-    issue = event["issue"]
     sender = event["sender"]["login"]
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        action = "dispatch"
+        wanted = str((event.get("inputs") or {}).get("issue") or "").strip().lstrip("#")
+        if not wanted.isdigit():
+            stop(f"input issue {wanted!r} is not an issue number")
+        issue = api(f"repos/{REPO}/issues/{wanted}", allow_404=True)
+        if not issue:
+            stop(f"no issue #{wanted}")
+    else:
+        issue = event["issue"]
     number = issue["number"]
+    # Known before any refusal: the notice is posted on this issue.
+    output(number=number)
     labels = {label["name"] for label in issue.get("labels", [])}
     versions = [v.strip() for v in os.environ.get("VERSIONS", "19.0,18.0").split(",") if v.strip()]
     trusted_bots = {b.strip() for b in os.environ.get("TRUSTED_BOTS", "").split(",") if b.strip()}
@@ -108,7 +121,12 @@ def main():
         stop("label no-repro")
 
     manual = False
-    if action == "labeled":
+    if action == "dispatch":
+        permission = api(f"repos/{REPO}/collaborators/{urllib.parse.quote(sender)}/permission", allow_404=True)
+        if not permission or permission.get("permission") not in ("admin", "maintain", "write"):
+            stop(f"{sender} has no write access")
+        manual = True
+    elif action == "labeled":
         if event["label"]["name"] != "repro":
             stop(f"label {event['label']['name']} does not start Hefaistos")
         created = datetime.datetime.fromisoformat(issue["created_at"].replace("Z", "+00:00"))
@@ -134,7 +152,7 @@ def main():
         if manual:
             notice = (
                 f"Hefaistos needs a version label ({', '.join(versions)}) to know which branch to "
-                "reproduce on. Add it and set `repro` again."
+                "reproduce on. Add it and start it again (`repro` or Run workflow)."
             )
         stop("no supported version label", notice)
 
