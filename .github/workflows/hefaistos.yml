@@ -103,7 +103,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           NOTICE: ${{ steps.gate.outputs.notice }}
-          NUMBER: ${{ github.event.issue.number }}
+          NUMBER: ${{ steps.gate.outputs.number }}
         run: |
           python3 -I - <<'PY'
           import json, os, urllib.request
@@ -257,6 +257,8 @@ jobs:
         id: prepare
         env:
           TRUSTED_BOTS: ${{ inputs.trusted-bots }}
+          # Read the issue fresh: a workflow_dispatch event does not carry it.
+          ISSUE_TOKEN: ${{ github.token }}
         run: |
           set -e
           git config --global --add safe.directory "$PWD"
@@ -271,9 +273,12 @@ jobs:
           rm -rf .hefaistos-rules
           # The issue as data, for Claude to read (title and body are not in the prompt).
           python3 -I - <<'PY'
-          import json, os
-          event = json.load(open(os.environ["GITHUB_EVENT_PATH"]))
-          issue = event["issue"]
+          import json, os, urllib.request
+          request = urllib.request.Request(
+              f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/issues/{os.environ['NUMBER']}",
+              headers={"Accept": "application/vnd.github+json", "Authorization": "Bearer " + os.environ["ISSUE_TOKEN"]},
+          )
+          issue = json.load(urllib.request.urlopen(request, timeout=60))
           json.dump({
               "repository": os.environ["GITHUB_REPOSITORY"],
               "number": issue["number"],
