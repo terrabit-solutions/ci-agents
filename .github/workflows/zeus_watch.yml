@@ -73,9 +73,12 @@ jobs:
     runs-on: ["self-hosted", "linux", "agents"]
     timeout-minutes: 10
     # One Zeus at a time per agent: two ends of runs close together wait for each other.
+    # queue: max - by default GitHub keeps one run waiting and cancels it when another comes:
+    # three Odoo events close together would lose the customers' replies of the second.
     concurrency:
       group: zeus-watch-${{ inputs.agent }}-${{ github.repository }}
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       actions: write
