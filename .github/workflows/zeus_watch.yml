@@ -136,7 +136,8 @@ jobs:
           GAP: ${{ inputs.gap }}
         run: python3 -I .ci-agents/zeus/watch.py ${{ inputs.agent }} ${{ inputs.dry-run && '--dry-run' || '' }}
       - name: Remember what Zeus restarted Tibi on and the replies still waiting
-        if: inputs.agent == 'tibi' && steps.watch.outputs.dispatched == 'true'
+        # Also when the watch failed: the customers' replies wait there for the next run.
+        if: ${{ !cancelled() && inputs.agent == 'tibi' && steps.watch.outputs.state == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .zeus-state

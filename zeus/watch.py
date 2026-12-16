@@ -17,7 +17,9 @@ tibi   - when a run of tibi.yml ends. The VPS cron starts Tibi every 30 minutes 
          Customer replies: Odoo (terrabit_zeus_events) dispatches this workflow with
          EVENT=ticket-reply and TICKETS, the open tickets a customer answered on. They wait
          in REPLIES_FILE until Tibi is free, then go to Tibi's review (task=revizuire with
-         those tickets, at most REPLIES_PER_RUN), after the New tickets. EVENT=ticket-new
+         those tickets, at most REPLIES_PER_RUN), after the New tickets. They are written
+         there before anything else and leave only once GitHub accepted the start, so a
+         failed run loses none: the next one takes them. EVENT=ticket-new
          only wakes Zeus: it counts the New tickets itself.
 hermes - every 20 minutes. When a suite branch Hermes follows got a commit after the start
          of Hermes's last real run (successful, or failed on some customer repositories), that commit is at least SETTLE minutes old (merges
@@ -162,8 +164,11 @@ def active_runs(repo, workflow):
 def dispatch(repo, workflow, ref, inputs, wait=60):
     gh(f"repos/{repo}/actions/workflows/{workflow}/dispatches", {"ref": ref, "inputs": inputs})
     deadline = time.monotonic() + wait
-    while time.monotonic() < deadline and not active_runs(repo, workflow):
-        time.sleep(5)
+    try:
+        while time.monotonic() < deadline and not active_runs(repo, workflow):
+            time.sleep(5)
+    except OSError as error:  # the start was accepted: not being able to watch it is no failure
+        print(f"{workflow} started, but its runs cannot be read: {error}", file=sys.stderr)
 
 
 def mcp(tool, **arguments):
@@ -207,14 +212,18 @@ def write_ids(path, numbers):
 def run_tibi(now, dry_run):
     repo = os.environ["REPO"]
     start = os.environ.get("START") or (now.date() - datetime.timedelta(days=4)).isoformat()
-    work = mcp("helpdesk_work_tickets", limit=200)
-    left = tibi_left(work, read_ids(os.environ.get("SEEN_FILE")), start)
-    state = os.environ.get("STATE_FILE", ".zeus-state/tibi.txt")
     replies_file = os.environ.get("REPLIES_FILE", ".zeus-state/replies.txt")
-    last = read_ids(state)
     waiting = read_ids(replies_file)
     if os.environ.get("EVENT") == "ticket-reply":
         waiting |= {int(x) for x in re.findall(r"\d+", os.environ.get("TICKETS", ""))}
+        # Odoo sends a reply once: keep it before any call that may fail (Odoo, GitHub).
+        if not dry_run:
+            write_ids(replies_file, waiting)
+            output("state=true")
+    work = mcp("helpdesk_work_tickets", limit=200)
+    left = tibi_left(work, read_ids(os.environ.get("SEEN_FILE")), start)
+    state = os.environ.get("STATE_FILE", ".zeus-state/tibi.txt")
+    last = read_ids(state)
     # A ticket closed or back to New in the meantime needs no review any more.
     replies = waiting & tibi_open(work)
     midnight = datetime.datetime.combine(now.astimezone(RO).date(), datetime.time(0), RO).astimezone(UTC)
@@ -247,7 +256,7 @@ def run_tibi(now, dry_run):
         lines.append(f"Nu pornesc nimic: {reason}.")
     if not dry_run and (task or replies != read_ids(replies_file)):
         write_ids(replies_file, replies)
-        output("dispatched=true")
+        output("state=true")
     return lines
 
 

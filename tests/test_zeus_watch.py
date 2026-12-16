@@ -6,8 +6,12 @@ from __future__ import annotations
 
 import datetime
 import importlib.util
+import os
+import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location("zeus_watch", ROOT / "zeus" / "watch.py")
@@ -93,6 +97,79 @@ class TestTibiReplies(unittest.TestCase):
         task, _, reason = self.next(replies=set())
         self.assertIsNone(task)
         self.assertIn("nimic de făcut", reason)
+
+
+class TestTibiQueue(unittest.TestCase):
+    """A customer's reply leaves the queue only once GitHub accepted the start."""
+
+    NOW = datetime.datetime(2026, 12, 15, 12, 0, tzinfo=datetime.timezone.utc)  # Tuesday, 14:00 RO
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.replies = Path(folder.name) / "state" / "replies.txt"
+        self.outputs = Path(folder.name) / "output"
+        env = {
+            "REPO": "o/tibi", "GITHUB_TOKEN": "x", "TIBI_ENABLED": "true", "TIBI_LIMIT": "20",
+            "START": "2026-12-11", "SEEN_FILE": "", "STATE_FILE": str(self.replies.with_name("tibi.txt")),
+            "REPLIES_FILE": str(self.replies), "GITHUB_OUTPUT": str(self.outputs),
+            "EVENT": "ticket-reply", "TICKETS": "10130,10139",
+        }
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_tibi(self, post=None, mcp=None, active=None, dry_run=False):
+        """The HTTP calls faked; returns the inputs of the accepted starts."""
+        started = []
+
+        def gh(path, data=None, token=None):
+            if data is None:
+                return {"workflow_runs": []}
+            if post:
+                raise post
+            started.append(data["inputs"])
+
+        with (
+            mock.patch.object(watch, "gh", gh),
+            mock.patch.object(watch, "mcp", mcp or mock.Mock(return_value="")),
+            mock.patch.object(watch, "tibi_left", return_value=set()),
+            mock.patch.object(watch, "tibi_open", return_value={9279, 10130, 10139}),
+            mock.patch.object(watch, "active_runs", active or mock.Mock(side_effect=[[], [{"id": 1}]])),
+        ):
+            watch.run_tibi(self.NOW, dry_run)
+        return started
+
+    def saved(self):
+        return self.outputs.exists() and "state=true" in self.outputs.read_text()
+
+    def test_start_refused_keeps_the_replies(self):
+        error = urllib.error.HTTPError("u", 422, "Unprocessable Entity", {}, None)
+        with self.assertRaises(urllib.error.HTTPError):
+            self.run_tibi(post=error)
+        self.assertEqual(watch.read_ids(str(self.replies)), {10130, 10139})
+        self.assertTrue(self.saved())
+        # The next run, woken by another customer's reply, takes them all.
+        with mock.patch.dict(os.environ, {"TICKETS": "9279"}):
+            started = self.run_tibi()
+        self.assertEqual([s["tickets"] for s in started], ["9279,10130,10139"])
+        self.assertEqual(watch.read_ids(str(self.replies)), set())
+
+    def test_odoo_down_keeps_the_replies(self):
+        with self.assertRaises(urllib.error.URLError):
+            self.run_tibi(mcp=mock.Mock(side_effect=urllib.error.URLError("down")))
+        self.assertEqual(watch.read_ids(str(self.replies)), {10130, 10139})
+        self.assertTrue(self.saved())
+
+    def test_started_but_not_seen_is_not_started_twice(self):
+        active = mock.Mock(side_effect=[[], urllib.error.URLError("down")])
+        self.assertEqual(len(self.run_tibi(active=active)), 1)
+        self.assertEqual(watch.read_ids(str(self.replies)), set())
+
+    def test_dry_run_writes_nothing(self):
+        self.assertEqual(self.run_tibi(dry_run=True), [])
+        self.assertFalse(self.replies.exists())
+        self.assertFalse(self.saved())
 
 
 class TestHermes(unittest.TestCase):
