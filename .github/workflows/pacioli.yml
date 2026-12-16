@@ -1,10 +1,13 @@
 name: pacioli
 
-# Pacioli's pre-check of a PR labelled needs-pacioli (Argus adds the label when a PR creates or
+# Pacioli's check of a PR labelled needs-pacioli (Argus adds the label when a PR creates or
 # changes accounting entries, accounts or taxes): Claude compares the entries in the diff with
-# the RO accounting reference and posts "## Pre-verificare Pacioli" with a proposed verdict and
-# the reviewed commit. Advisory only: the verdict that opens Argus's gate ("## Verificare
-# Pacioli", "Verdict: OK", "Commit:") is still written by a person, who also removes the label.
+# the RO accounting reference and posts "## Verificare Pacioli" with the verdict and the
+# reviewed commit. The verdict is Pacioli's and opens Argus's gate: on OK or Fără obiect the
+# workflow takes the label off; on De corectat it stays, for a fix. On De clarificat Pacioli is
+# not sure: the workflow asks the consultant for a review of the PR, and their review (the
+# caller's pull_request_review event) starts Pacioli again, who reads the answer and decides.
+# The merge stays a person's.
 # Called by .github/workflows/pacioli.yml of each suite, on labeled/synchronize/reopened; this
 # job runs when the label is added and on every new head of a PR that has it. The script comes
 # from this repository, the rules (ci-agents/pacioli/PACIOLI.md, the pacioli agent of the
@@ -34,6 +37,10 @@ on:
         description: The suite's Odoo series (its base branch), e.g. "20.0", given to Pacioli.
         type: string
         default: "19.0"
+      model:
+        description: Claude model of the check (opus, sonnet). The verdict is final, hence opus.
+        type: string
+        default: opus
     # Declared so that a caller outside the organization can pass them by name:
     # `secrets: inherit` only crosses repositories of the same organization.
     secrets:
@@ -52,12 +59,15 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.sender.login != 'mentor-terrabit[bot]' &&
       ((github.event.action == 'labeled' && github.event.label.name == 'needs-pacioli') ||
-       (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'needs-pacioli')))
+       (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'needs-pacioli'))) &&
+      (github.event_name != 'pull_request_review' ||
+       (github.event.sender.type == 'User' && github.event.review.body != ''))
     # At job level, so a skipped run (another label) does not cancel the check in progress;
     # a new push does.
     concurrency:
       group: pacioli-${{ github.event.pull_request.number }}
-      cancel-in-progress: true
+      # A review waits for the check in progress: it may be another colleague's.
+      cancel-in-progress: ${{ github.event_name != 'pull_request_review' }}
     runs-on: ${{ fromJSON(inputs.runs-on || '["self-hosted", "linux", "agents"]') }}
     timeout-minutes: 30
     permissions:
@@ -119,8 +129,8 @@ jobs:
           PY
             echo "$RUNNER_TEMP/gh" >> "$GITHUB_PATH"
           fi
-      # Comments signed by the Argus GitHub App (so never mistaken for the human verdict,
-      # which Argus only accepts from a person).
+      # Comments signed by the Argus GitHub App. Argus itself only posts reviews, never PR
+      # comments, so it cannot write Pacioli's verdict.
       - name: Argus app token
         id: app
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
@@ -143,35 +153,10 @@ jobs:
           done
           echo "::error::The app token still does not see $REPO after 3 minutes."
           exit 1
-      # The label added again, or reopened, on a head already pre-checked: nothing new to say.
-      - name: Already pre-checked on this head?
-        id: seen
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-        run: |
-          n=$(gh api "repos/$REPO/issues/$PR_NUMBER/comments" --paginate --jq '.[]
-            | select(.user.type == "Bot" and (.body | startswith("## Pre-verificare Pacioli")))
-            | select(.body | contains("Commit: " + env.HEAD_SHA))
-            | .id' | wc -l)
-          if [ "$n" -gt 0 ]; then
-            echo "Pacioli already pre-checked $HEAD_SHA: nothing to do."
-            echo "done=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Checkout the shared Pacioli script
-        if: steps.seen.outputs.done != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: terrabit-solutions/ci-agents
-          ref: ${{ inputs.agents-ref }}
-          path: .ci-agents
-          fetch-depth: 1
-          persist-credentials: false
-          sparse-checkout: pacioli
       # Argus Terrabit app (read-only): the RO accounting reference (pacioli) and the Terrabit
-      # plugin with the pacioli agent and the pre-check rules (terrabit-claude), for every suite.
+      # plugin with the pacioli agent and the check rules (terrabit-claude), for every suite.
       - name: Read token
         id: read
-        if: steps.seen.outputs.done != 'true'
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           client-id: Iv23liGeN7tupqZ8jQoZ # Argus Terrabit, public Client ID
@@ -180,7 +165,6 @@ jobs:
           repositories: pacioli,terrabit-claude
           permission-contents: read
       - name: Wait until the read token sees terrabit-claude
-        if: steps.seen.outputs.done != 'true'
         env:
           GH_TOKEN: ${{ steps.read.outputs.token }}
         run: |
@@ -192,6 +176,63 @@ jobs:
               sleep $((i * 5))
             done
           done
+      - name: Checkout the Pacioli rules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: terrabit-solutions/terrabit-claude
+          ref: ${{ inputs.rules-ref }}
+          token: ${{ steps.read.outputs.token }}
+          path: .pacioli-rules
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            plugins/terrabit-odoo/agents
+            ci-agents/pacioli
+      # A review starts Pacioli again only when it is the consultant's.
+      - name: Who is the consultant?
+        id: consultant
+        env:
+          SENDER: ${{ github.event.sender.login }}
+        run: |
+          login=$(grep -v '^#' .pacioli-rules/ci-agents/pacioli/consultant 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)
+          echo "login=$login" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = pull_request_review ]; then
+            if [ -n "$login" ] && [ "$SENDER" = "$login" ]; then
+              echo "answer=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "A review by $SENDER, not the consultant: nothing to do."
+              echo "stop=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      # The label added again, or reopened, on a head already checked: nothing new to say. The
+      # label is still released below (Argus may add it while Pacioli works on the same head).
+      - name: Already checked on this head?
+        id: seen
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ANSWER: ${{ steps.consultant.outputs.answer }}
+          STOP: ${{ steps.consultant.outputs.stop }}
+        run: |
+          if [ "$STOP" = true ]; then echo "done=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$ANSWER" = true ]; then echo "The consultant answered: checking again."; exit 0; fi
+          verdict=$(gh api "repos/$REPO/issues/$PR_NUMBER/comments" --paginate --jq '.[]
+            | select(.user.login == "argus-terrabit[bot]" and (.body | startswith("## Verificare Pacioli")))
+            | select(.body | contains("Commit: " + env.HEAD_SHA))
+            | .body | split("\n")[] | select(startswith("Verdict: ")) | ltrimstr("Verdict: ")' | tail -n 1)
+          if [ -n "$verdict" ]; then
+            echo "Pacioli already checked $HEAD_SHA: $verdict."
+            echo "done=true" >> "$GITHUB_OUTPUT"
+            echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Checkout the shared Pacioli scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: terrabit-solutions/ci-agents
+          ref: ${{ inputs.agents-ref }}
+          path: .ci-agents
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: pacioli
       # The references of Pacioli do not depend on the Odoo version: one branch, main.
       - name: Checkout the RO accounting reference
         if: steps.seen.outputs.done != 'true'
@@ -204,30 +245,21 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
           sparse-checkout: skills/contabilitate-ro
-      - name: Checkout the Pacioli rules
-        if: steps.seen.outputs.done != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: terrabit-solutions/terrabit-claude
-          ref: ${{ inputs.rules-ref }}
-          token: ${{ steps.read.outputs.token }}
-          path: .pacioli-rules
-          fetch-depth: 1
-          persist-credentials: false
-          sparse-checkout: |
-            plugins/terrabit-odoo/agents
-            ci-agents/pacioli
       # Everything Pacioli reads goes under .pacioli/, with the PR diff, so Claude needs no git
       # command. The action restores .claude/ from the base branch, so nothing is put there.
       - name: Prepare Pacioli
         if: steps.seen.outputs.done != 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          CONSULTANT: ${{ steps.consultant.outputs.login }}
         run: |
-          rm -f "$RUNNER_TEMP/pacioli-posted"
+          rm -f "$RUNNER_TEMP/pacioli-verdict"
           rm -rf .pacioli
           mkdir .pacioli
-          cp .ci-agents/pacioli/*.sh .pacioli/
+          cp .ci-agents/pacioli/release.sh .ci-agents/pacioli/ask.sh "$RUNNER_TEMP/"
+          bash .ci-agents/pacioli/consultant_answers.sh "$CONSULTANT" > .pacioli/consultant.md
+          echo "The consultant's answers: $(wc -l < .pacioli/consultant.md) lines."
+          cp .ci-agents/pacioli/comment.sh .pacioli/
           chmod +x .pacioli/*.sh
           cp .pacioli-rules/ci-agents/pacioli/PACIOLI.md .pacioli/PACIOLI.md
           cp .pacioli-rules/plugins/terrabit-odoo/agents/pacioli.md .pacioli/pacioli.md
@@ -291,7 +323,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/claude-code/package/claude"
           "$RUNNER_TEMP/claude-code/package/claude" --version
           echo "path=$RUNNER_TEMP/claude-code/package/claude" >> "$GITHUB_OUTPUT"
-      - name: Pacioli pre-check
+      - name: Pacioli checks the PR
         if: steps.seen.outputs.done != 'true'
         uses: anthropics/claude-code-action@16f9f71ab9c490faf367f94dd294897edc25be33 # v1.0.261
         env:
@@ -314,21 +346,35 @@ jobs:
             COMMIT: ${{ github.event.pull_request.head.sha }}
             ODOO VERSION: ${{ inputs.odoo-version }}
 
-            Fă pre-verificarea Pacioli a acestui PR după regulile din .pacioli/PACIOLI.md.
+            Fă verificarea Pacioli a acestui PR după regulile din .pacioli/PACIOLI.md.
             Citește întâi fișierul acela și respectă-l întocmai.
           # The runner is persistent: file tools are limited to the job workspace, and the
           # runner's home dotfiles, its credentials and system paths are denied outright.
           claude_args: |
-            --model sonnet
+            --model ${{ inputs.model }}
             --max-turns 60
             --allowedTools "Read(./**),Grep(./**),Glob(./**),Bash(.pacioli/comment.sh:*)"
             --disallowedTools "Read(~/.*),Read(~/.*/**),Read(~/runner-*/.*),Read(//etc/**),Read(//proc/**),Read(//root/**)"
-      - name: Check the pre-check was posted
+      - name: Check the verdict was posted
         if: steps.seen.outputs.done != 'true'
         run: |
-          if [ ! -f "$RUNNER_TEMP/pacioli-posted" ]; then
-            echo "::error::Pacioli posted no pre-check comment (see the next step)."
+          if [ ! -s "$RUNNER_TEMP/pacioli-verdict" ]; then
+            echo "::error::Pacioli posted no verdict (see the last step)."
             exit 1
+          fi
+      - name: Release the PR, or ask the consultant
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          DONE: ${{ steps.seen.outputs.done }}
+          SEEN: ${{ steps.seen.outputs.verdict }}
+          CONSULTANT: ${{ steps.consultant.outputs.login }}
+        run: |
+          if [ "$DONE" = true ]; then
+            bash .ci-agents/pacioli/release.sh "$SEEN"
+          else
+            verdict=$(cat "$RUNNER_TEMP/pacioli-verdict")
+            bash "$RUNNER_TEMP/release.sh" "$verdict"
+            bash "$RUNNER_TEMP/ask.sh" "$verdict" "$CONSULTANT"
           fi
       # The action hides Claude's output. Show only the commands the permission rules
       # refused and, on failure, the final result text, which carries the error (auth,
@@ -370,7 +416,7 @@ jobs:
               for model, mu in (msg.get("modelUsage") or {}).items():
                   rows.append((f"Model {model}", f"{fmt(mu.get('inputTokens'))} intrare, {fmt(mu.get('outputTokens'))} ieșire"))
               table = "| Consum Pacioli | |\n|---|---|\n" + "\n".join(f"| {k} | {v} |" for k, v in rows)
-              table += "\n\nPe abonament nu se plătește pe pre-verificare: costul arată doar cât consumă din limita de 5 ore și din cea săptămânală.\n"
+              table += "\n\nPe abonament nu se plătește pe verificare: costul arată doar cât consumă din limita de 5 ore și din cea săptămânală.\n"
               print(table)
               if os.environ.get("GITHUB_STEP_SUMMARY"):
                   with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
