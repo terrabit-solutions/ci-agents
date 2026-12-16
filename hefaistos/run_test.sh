@@ -2,7 +2,8 @@
 # Runs Hefaistos's reproduction test: the class TestRepro<issue> of the module under test,
 # by updating the module (at_install and post_install tests both run) on the database the
 # job prepared. Called by Claude as `.hefaistos/run_test.sh` (no arguments) and once more by
-# the workflow, which decides the verdict on that last run.
+# the workflow, which decides the verdict on that last run. With `all` (repairs) it runs every
+# test of the module instead.
 #
 # The module and the issue number come from .hefaistos/target ("<module> <number>"),
 # written by the workflow. Odoo runs with a clean environment: only what it needs to reach
@@ -12,7 +13,13 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 read -r MODULE NUMBER < .hefaistos/target
 [[ "$MODULE" =~ ^[a-z0-9_]+$ && "$NUMBER" =~ ^[0-9]+$ ]] || { echo "bad .hefaistos/target"; exit 2; }
-CLASS="TestRepro${NUMBER}"
+TAGS="/${MODULE}:TestRepro${NUMBER}"
+LIMIT=900
+case "${1:-}" in
+  "") ;;
+  all) TAGS="/${MODULE}"; LIMIT=2400 ;;
+  *) echo "usage: .hefaistos/run_test.sh [all]"; exit 2 ;;
+esac
 FILE="$MODULE/tests/test_repro_${NUMBER}.py"
 [ -f "$FILE" ] || { echo "Missing $FILE: write the test there first."; exit 2; }
 mkdir -p .hefaistos/logs
@@ -27,8 +34,8 @@ for v in PGHOST PGPORT PGUSER PGPASSWORD; do
 done
 env -i PATH="$PATH" HOME=/tmp/hefaistos-home LANG=C.UTF-8 \
   ODOO_RC="$ODOO_RC" PGDATABASE="$PGDATABASE" ${pgenv[@]+"${pgenv[@]}"} \
-  timeout 900 "$ODOO" -d "$PGDATABASE" -u "$MODULE" --test-enable \
-    --test-tags "/${MODULE}:${CLASS}" --http-interface=127.0.0.1 \
+  timeout "$LIMIT" "$ODOO" -d "$PGDATABASE" -u "$MODULE" --test-enable \
+    --test-tags "$TAGS" --http-interface=127.0.0.1 \
     --stop-after-init > "$LOG" 2>&1
 status=$?
 echo "Log: $LOG (exit $status)"

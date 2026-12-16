@@ -16,6 +16,14 @@ A run starts on:
   - workflow_dispatch with the input "issue" (its number): "Run workflow" in Actions, or
     `gh workflow run hefaistos.yml -f issue=N`. A manual start like "repro". By someone with
     write access, or by one of TRUSTED_DISPATCHERS (Zeus's queue, with the suite's token).
+A repair (second stage: the fix, on the reproduction's own PR) starts on:
+  - a pull request labeled "repara", by someone with write access;
+  - workflow_dispatch with the input "pr". Started like this it also goes ahead when another
+    open PR already refers to the issue, which stops the label.
+Only on an open PR of Hefaistos that still holds nothing but the test. The branch is first
+brought up to date with the version branch, so what is tested is what gets published.
+It also writes mode=repair, pr=<number>, head=<sha>; GITHUB_TOKEN is then the app's token.
+
 "no-repro" excludes the issue. The module comes from the title "[module] behaviour" and
 must exist on the version branch, with the suite's .github/mentor/install.sh and
 private_repos.sh (the installation the job reuses).
@@ -35,6 +43,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+REPAIR_LABEL = "repara"
+AUTHOR = "hefaistos-terrabit[bot]"
 REPO = os.environ["GITHUB_REPOSITORY"]
 TOKEN = os.environ["GITHUB_TOKEN"]
 MARKER = "<!-- hefaistos -->"
@@ -75,6 +85,104 @@ def stop(reason, notice=None):
     sys.exit(0)
 
 
+def has_write(login):
+    permission = api(f"repos/{REPO}/collaborators/{urllib.parse.quote(login)}/permission", allow_404=True)
+    return bool(permission) and permission.get("permission") in ("admin", "maintain", "write")
+
+
+def merge_base(branch, version):
+    """Merge the version branch into the PR's branch; the HTTP status of the answer."""
+    request = urllib.request.Request(
+        f"https://api.github.com/repos/{REPO}/merges",
+        method="POST",
+        data=json.dumps({"base": branch, "head": version,
+                         "commit_message": f"Merge branch '{version}' into {branch}"}).encode(),
+        headers={"Accept": "application/vnd.github+json", "Authorization": "Bearer " + TOKEN},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
+def other_fixes(issue_number, pr_number):
+    """Open PRs of the repository, other than this one, that refer to the issue."""
+    found, page = set(), 1
+    while True:
+        events = api(f"repos/{REPO}/issues/{issue_number}/timeline?per_page=100&page={page}")
+        for event in events:
+            source = (event.get("source") or {}).get("issue") or {}
+            if event.get("event") == "cross-referenced" and source.get("pull_request") \
+                    and source.get("state") == "open" and source["number"] != pr_number \
+                    and (source.get("repository") or {}).get("full_name") == REPO:
+                found.add(source["number"])
+        if len(events) < 100:
+            return sorted(found)
+        page += 1
+
+
+def repair(event, wanted=None):
+    """The gate of a repair: a PR of Hefaistos with only the reproduction test."""
+    sender = event["sender"]["login"]
+    if wanted is None:
+        if event.get("action") != "labeled" or event["label"]["name"] != REPAIR_LABEL:
+            stop("not the repair label")
+        wanted = event["pull_request"]["number"]
+    elif not str(wanted).isdigit():
+        stop(f"input pr {wanted!r} is not a pull request number")
+    if not has_write(sender):
+        stop(f"{sender} has no write access")
+    pr = api(f"repos/{REPO}/pulls/{wanted}", allow_404=True)
+    if not pr:
+        stop(f"no pull request #{wanted}")
+    # The notice goes on the PR.
+    output(mode="repair", pr=pr["number"], number=pr["number"])
+    branch = pr["head"]["ref"]
+    match = re.fullmatch(r"(\d+\.0)-repro-(\d+)", branch)
+    if pr["user"]["login"] != AUTHOR or not match or (pr["head"]["repo"] or {}).get("full_name") != REPO \
+            or pr["base"]["ref"] != match.group(1):
+        stop("not a reproduction PR of Hefaistos",
+             "Hefaistos repairs only on his own reproduction PRs (`<version>-repro-<issue>`).")
+    if pr["state"] != "open":
+        stop("the pull request is closed")
+    version, number = match.group(1), int(match.group(2))
+    if version not in [v.strip() for v in os.environ.get("VERSIONS", "19.0,18.0").split(",")]:
+        stop(f"{version} is not a supported version")
+    issue = api(f"repos/{REPO}/issues/{number}")
+    if issue["state"] != "open":
+        stop("the issue is closed", f"Hefaistos did not start: #{number} is already closed.")
+
+    files = [f["filename"] for f in api(f"repos/{REPO}/pulls/{pr['number']}/files?per_page=100")]
+    test = next((re.fullmatch(rf"([a-z0-9_]+)/tests/test_repro_{number}\.py", f) for f in files
+                 if f.endswith(f"/tests/test_repro_{number}.py")), None)
+    module = test.group(1) if test else None
+    if not module or set(files) - {test.group(0), f"{module}/tests/__init__.py"}:
+        stop("the PR holds more than the reproduction test",
+             "Hefaistos did not start: this PR no longer holds only the reproduction test, so "
+             "someone already works on the fix.")
+    if event.get("pull_request"):  # by hand from Actions: the person already decided
+        others = other_fixes(number, pr["number"])
+        if others:
+            stop(
+                f"other open PRs refer to #{number}: {others}",
+                f"Hefaistos did not start: #{number} is already referred to by "
+                + ", ".join(f"#{n}" for n in others)
+                + ". If none of them fixes it, start the repair from Actions (Run workflow, with "
+                  "this PR's number).",
+            )
+
+    status = merge_base(branch, version)
+    if status == 409:
+        stop("merge conflict", f"Hefaistos did not start: the branch conflicts with `{version}`. Solve the conflict first.")
+    if status not in (201, 204):
+        stop(f"merge answered {status}",
+             f"Hefaistos did not start: he could not bring the branch up to date with `{version}` "
+             f"(GitHub answered {status}). Use *Update branch* and start again.")
+    head = api(f"repos/{REPO}/git/ref/heads/{urllib.parse.quote(branch)}")["object"]["sha"]
+    output(run="true", number=number, module=module, version=version, head=head, manual="true")
+
+
 def runs_today():
     """Reproductions started today (UTC) by this workflow: runs whose reproduce job ran."""
     workflow = os.environ["WORKFLOW_REF"].split("@")[0].rsplit("/", 1)[-1]
@@ -95,6 +203,11 @@ def runs_today():
 
 def main():
     event = json.load(open(os.environ["GITHUB_EVENT_PATH"]))
+    if event.get("pull_request"):
+        return repair(event)
+    wanted_pr = str((event.get("inputs") or {}).get("pr") or "").strip().lstrip("#")
+    if wanted_pr:
+        return repair(event, wanted_pr)
     action = event.get("action")
     sender = event["sender"]["login"]
     if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
