@@ -32,7 +32,11 @@ pgenv=()
 for v in PGHOST PGPORT PGUSER PGPASSWORD; do
   [ -n "${!v:-}" ] && pgenv+=("$v=${!v}")
 done
-env -i PATH="$PATH" HOME=/tmp/hefaistos-home LANG=C.UTF-8 \
+# HOME (Odoo's filestore) in the workspace, not in /tmp: what a run started by Claude leaves in
+# /tmp was gone at the workflow's own run, while the database still listed the asset bundles,
+# and a browser test that passed for Claude failed at the verdict (bitshop, run 49890922847).
+mkdir -p .hefaistos/home
+env -i PATH="$PATH" HOME="$PWD/.hefaistos/home" LANG=C.UTF-8 \
   ODOO_RC="$ODOO_RC" PGDATABASE="$PGDATABASE" ${pgenv[@]+"${pgenv[@]}"} \
   timeout "$LIMIT" "$ODOO" -d "$PGDATABASE" -u "$MODULE" --test-enable \
     --test-tags "$TAGS" --http-interface=127.0.0.1 \
