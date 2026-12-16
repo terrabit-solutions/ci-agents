@@ -481,6 +481,9 @@ jobs:
           github_token: ${{ steps.app.outputs.token }}
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
           path_to_claude_code_executable: ${{ steps.claude.outputs.path }}
+          # Hefaistos opens its repro PRs with its own app: the action refuses bot-started runs
+          # otherwise, and the PR stays without a review.
+          allowed_bots: hefaistos-terrabit
           prompt: |
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ github.event.pull_request.number }}
