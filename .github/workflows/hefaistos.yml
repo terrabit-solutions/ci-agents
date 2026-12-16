@@ -102,7 +102,7 @@ jobs:
       # A repair reads the PR and merges the version branch into it. The app's token, not more
       # permissions on github.token: the callers of the suites would have to grant them first.
       - name: Hefaistos token, for a repair
-        if: github.event_name == 'pull_request' || github.event.inputs.pr != ''
+        if: github.event.pull_request || github.event.inputs.pr != ''
         id: repair
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
