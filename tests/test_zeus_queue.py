@@ -100,6 +100,23 @@ class TestChoice(unittest.TestCase):
         self.assertEqual(seen, [1, 2])
 
 
+class TestTried(unittest.TestCase):
+    VERDICT = queue.MARKER + "\n**Not reproduced**"
+    FAILURE = queue.MARKER + "\n" + queue.TECHNICAL + "\nHefaistos could not finish"
+
+    def test_verdict_counts(self):
+        self.assertTrue(queue.was_tried([self.VERDICT]))
+        self.assertTrue(queue.was_tried([self.FAILURE, self.VERDICT]))
+
+    def test_one_technical_failure_is_tried_again(self):
+        self.assertFalse(queue.was_tried([]))
+        self.assertFalse(queue.was_tried(["a person's comment"]))
+        self.assertFalse(queue.was_tried([self.FAILURE]))
+
+    def test_two_technical_failures_stop(self):
+        self.assertTrue(queue.was_tried([self.FAILURE, self.FAILURE]))
+
+
 class TestWindow(unittest.TestCase):
     def at(self, text):
         import datetime

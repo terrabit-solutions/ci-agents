@@ -15,8 +15,9 @@ reproduce job ran) not reached.
 
 A candidate is an open issue (not a PR) with "bug" and the version label, a title that
 begins with "[module]" (the regex of gate.py), the module present on the version branch,
-no "no-repro" and no comment with Hefaistos's marker (never tried). Order: P1, P2, P3,
-then no priority; at the same priority the oldest first.
+no "no-repro" and not tried yet: no comment of Hefaistos with a verdict, and fewer than
+MAX_TECHNICAL technical failures. Order: P1, P2, P3, then no priority; at the same priority
+the oldest first.
 
 Zeus runs when a Hefaistos run ends (workflow_run) and every 30 minutes of the night, so
 the next issue starts as soon as Hefaistos is free. Only inside WINDOW (Romanian time, e.g.
@@ -44,6 +45,8 @@ from zoneinfo import ZoneInfo
 
 RO = ZoneInfo("Europe/Bucharest")
 MARKER = "<!-- hefaistos -->"
+TECHNICAL = "<!-- hefaistos-technical -->"  # publish.py: the job failed, no verdict
+MAX_TECHNICAL = 2
 TITLE = re.compile(r"\s*(?:TEST\b[\s:-]*)?\[([a-z0-9_]+)\]")
 PRIORITIES = ("P1", "P2", "P3")
 ACTIVE = ("queued", "in_progress", "waiting", "requested", "pending")
@@ -88,10 +91,17 @@ def ordered(issues):
     )
 
 
+def was_tried(bodies):
+    """True when Hefaistos's comments hold a verdict, or MAX_TECHNICAL technical failures."""
+    ours = [body for body in bodies if MARKER in body]
+    technical = [body for body in ours if TECHNICAL in body]
+    return len(ours) > len(technical) or len(technical) >= MAX_TECHNICAL
+
+
 def choose(issues, version, tried, module_exists, limit=1):
     """The first `limit` candidates in order, with the reasons the others were left out.
 
-    tried(issue) -> True when Hefaistos already commented on it;
+    tried(issue) -> True when Hefaistos already tried it (was_tried);
     module_exists(module) -> True when the module is on the version branch.
     Both are called only on issues that passed the cheap checks, in order, until `limit`.
     """
@@ -187,7 +197,7 @@ class GitHub:
     def tried(self, issue):
         if not issue.get("comments"):
             return False
-        return any(MARKER in (c.get("body") or "") for c in self.pages(f"repos/{self.repo}/issues/{issue['number']}/comments"))
+        return was_tried([c.get("body") or "" for c in self.pages(f"repos/{self.repo}/issues/{issue['number']}/comments")])
 
     def module_exists(self, module, version):
         ref = urllib.parse.quote(version)
