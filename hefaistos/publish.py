@@ -12,7 +12,8 @@ Runs on an agents runner, never where the suite's code ran. From <result_dir>/re
   not_reproduced  comments on the issue what was tried and what data is missing;
   odoo_bug        comments that the fault is in standard Odoo, with the test, no PR.
 "needs-pacioli" goes on the issue (and the PR) when the report flags accounting or VAT.
-Without result.json (the job failed) it posts a short technical-failure comment.
+Without result.json (the job failed) it posts a short technical-failure comment, marked
+with TECHNICAL: zeus/queue.py does not count the first one as a try.
 
 It never writes to 18.0, 19.0 or 20.0: the only ref it touches matches ^\\d+\\.0-repro-\\d+$.
 
@@ -35,6 +36,7 @@ VERSION = os.environ["VERSION"]
 RUN_URL = os.environ["RUN_URL"]
 ASSISTED_BY = os.environ.get("ASSISTED_BY", "Claude Opus 5.5")
 MARKER = "<!-- hefaistos -->"
+TECHNICAL = "<!-- hefaistos-technical -->"
 FOOTER = f"\n\n---\n*Hefaistos, [run]({RUN_URL})*\n"
 
 
@@ -111,7 +113,8 @@ def main():
     result_dir = sys.argv[1]
     path = os.path.join(result_dir, "result.json")
     if not os.path.isfile(path):
-        comment("Hefaistos could not finish the reproduction (technical failure of the job, "
+        comment(f"{TECHNICAL}\n"
+                "Hefaistos could not finish the reproduction (technical failure of the job, "
                 "not a verdict on the bug). See the run; set `repro` to try again.")
         return
     result = json.load(open(path))

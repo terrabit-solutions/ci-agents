@@ -7,7 +7,7 @@ name: zeus
 # issues a night), zeus/queue.py looks whether Hefaistos is idle (no run of its workflow queued or
 # in progress, the daily limit of automatic reproductions not reached) and, if so, starts it
 # on one issue through workflow_dispatch: open, "bug" + the version label, "[module]" in the
-# title, no "no-repro", never tried (no comment with Hefaistos's marker); P1, P2, P3, then
+# title, no "no-repro", never tried (no verdict from Hefaistos, at most one technical failure); P1, P2, P3, then
 # the oldest. One issue a run. No AI.
 #
 # Everything uses the caller's GITHUB_TOKEN: a workflow_dispatch is the one event that token

@@ -17,6 +17,9 @@ Final verdict:
   reproduced      Claude says reproduced and the last run failed;
   odoo_bug        Claude says the fault is in standard Odoo (the test is kept in the comment);
   not_reproduced  everything else (passed, broken or Claude says so).
+
+No verdict, and no result.json, when Claude's step failed (CLAUDE_OUTCOME=failure) and left
+neither a report nor a test: that is a technical failure, not "not reproduced".
 """
 
 import json
@@ -79,6 +82,10 @@ def classify(log_text, number):
 def main():
     module, number, log_path, out_dir = sys.argv[1:5]
     test_file = f"{module}/tests/test_repro_{number}.py"
+    if os.environ.get("CLAUDE_OUTCOME") == "failure" and not os.path.exists(test_file) \
+            and not os.path.exists(".hefaistos/report.json"):
+        print("technical failure: Claude's step failed, no report and no test; no verdict")
+        return
     os.makedirs(os.path.join(out_dir, "files"), exist_ok=True)
     problems = []
 

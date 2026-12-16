@@ -301,9 +301,11 @@ jobs:
           echo "$src" > .hefaistos/odoo_src
           echo "odoo_src=$src" >> "$GITHUB_OUTPUT"
           echo "Odoo sources: $src"
-          # claude-code-action refuses bot actors unless listed: Tibi opens issues as an app.
+          # claude-code-action refuses bot actors unless listed: Tibi opens issues as an app,
+          # and Zeus dispatches with the suite's GITHUB_TOKEN (github-actions). The gate has
+          # already decided who may start a run.
           bots="${TRUSTED_BOTS//\[bot\]/}"
-          echo "bots=${bots// /}" >> "$GITHUB_OUTPUT"
+          echo "bots=${bots// /},github-actions" >> "$GITHUB_OUTPUT"
       # The action's own Bun setup needs `unzip`, which the runner lacks: install the npm
       # archive with tar instead, downloaded once per runner (the tool cache persists).
       - name: Install Bun without unzip
@@ -395,9 +397,13 @@ jobs:
       # Claude reported (check_result.py).
       - name: Verdict
         # Only when Claude got to work: a setup failure leaves no result.json,
-        # and publish then posts a technical-failure comment, not "not reproduced".
+        # and publish then posts a technical-failure comment, not "not reproduced". The same
+        # when Claude's step failed and left nothing (refused actor, login, usage limit):
+        # check_result.py then writes no result.json and this step fails, so the run is red.
         if: always() && steps.claude.outcome != 'skipped'
         shell: bash
+        env:
+          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
         run: |
           set -o pipefail
           git config --global --add safe.directory "$PWD"
@@ -410,6 +416,11 @@ jobs:
             log=/dev/null
           fi
           python3 -I .ci-agents/hefaistos/check_result.py "$MODULE" "$NUMBER" "$log" "$out"
+          if [ ! -f "$out/result.json" ]; then
+            echo "Hefaistos, #$NUMBER: eroare tehnică, Claude nu a lăsat nimic. Vezi pasul „Hefaistos reproduces”." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Claude's step failed and left no report and no test"
+            exit 1
+          fi
           {
             echo "## Hefaistos: #$NUMBER, \`$MODULE\` pe $VERSION"
             echo
