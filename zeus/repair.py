@@ -368,10 +368,12 @@ def context(github, number, folder):
                "comments": said(state["comments"]), "reviews": said(state["reviews"]),
                "line_comments": said(github.review_comments(number))},
         "prs_that_mention_the_issue": [
-            {"number": o["number"], "title": o["title"], "state": o["state"],
-             "merged": bool((o.get("pull_request") or {}).get("merged_at")), "text": cut(o.get("body"), 3000),
+            {"number": o["number"], "title": o["title"], "state": o["state"], "draft": bool(o.get("draft")),
+             "merged": bool((o.get("pull_request") or {}).get("merged_at")), "opened": o.get("created_at"),
+             "last_change": o.get("updated_at"), "labels": sorted(labels_of(o)), "text": cut(o.get("body"), 3000),
+             "comments": said(github.comments(o["number"]))[-10:], "reviews": said(github.reviews(o["number"]))[-5:],
              "files": save_diff(github, o["number"], folder)} for o in state["others"][:8]],
-        "other_open_prs_of_the_module": [
+        "other_open_prs_of_the_module_without_those_above": [
             {"number": p["number"], "title": p["title"], "text": cut(p.get("body"), 1500),
              "files": [f["filename"] for f in github.files(p["number"])[:60]]} for p in same_module[:8]],
         "other_open_bugs_of_the_module": [
