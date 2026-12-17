@@ -76,6 +76,21 @@ class TestSites(unittest.TestCase):
         self.assertEqual(places["fee"]["where"], "rma/models/rma.py:3 (fee)")
         self.assertEqual((places["down"]["repo"], places["fee"]["repo"]), ("odoo", "bitshop"))
 
+    def test_two_judgements_side_by_side(self):
+        def pair():
+            return subprocess.run([sys.executable, "-I", str(ROOT / "zeus/sites.py"), "--pair", ".zeus", "first"],
+                                  cwd=self.root, check=True, capture_output=True, text=True).stdout.strip()
+        self.write("first", '{"decision": "done"}')
+        self.assertEqual(pair(), "compare=false")  # the second one left nothing
+        self.write(".zeus/decision.json", "{broken")
+        self.assertEqual(pair(), "compare=false")
+        self.assertFalse((self.root / ".zeus/decision.json").exists())
+        self.write(".zeus/decision.json", '{"decision": "cases"}')
+        self.assertEqual(pair(), "compare=true")
+        self.assertEqual(json.loads((self.root / ".zeus/first.json").read_text())["decision"], "done")
+        self.assertEqual(json.loads((self.root / ".zeus/second.json").read_text())["decision"], "cases")
+        self.assertFalse((self.root / ".zeus/decision.json").exists())
+
     def test_a_name_used_everywhere_is_only_named(self):
         self.write("many/m.py", "".join(f"def f{n}(o):\n    o._prepare_invoice()\n" for n in range(31)))
         data, places = self.collect()
