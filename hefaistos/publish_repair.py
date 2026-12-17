@@ -42,7 +42,7 @@ def push(result_dir, result, message):
     if not re.fullmatch(r"\d+\.0-repro-\d+", BRANCH):
         sys.exit(f"refusing to write the ref {BRANCH}")
     # The runner that wrote the result ran the suite's code: its paths are checked again here.
-    refused = [p for p in (path_problem(path, result["module"]) for path in result["files"]) if p]
+    refused = [p for p in (path_problem(path, result["module"], result.get("generated") or ()) for path in result["files"]) if p]
     if refused or not result["files"]:
         sys.exit(f"refusing to publish: {refused or 'no files'}")
     ref = f"heads/{urllib.parse.quote(BRANCH)}"

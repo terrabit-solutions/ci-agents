@@ -19,6 +19,8 @@ CASE = {"repo": "bitshop_marketplace", "module": "mod_b", "title": "[mod_b] the 
         "trigger": "import twice", "source": "code", "priority": "P1"}
 
 
+MARKED = '<!-- zeus -->\n<!-- zeus-decision {"decision": "done", "fp": "x"} -->\nnothing left'
+
 class FakeIssue(Fake):
     """Issue 7 of module mod, whose PR 8 was merged."""
 
@@ -154,6 +156,12 @@ class TestLeftover(unittest.TestCase):
         fake = FakeIssue()
         apply(fake, {"decision": "done", "reason": "x", "paths": [{"where": f"a.py:{n} (m)", "why": "cleared"} for n in (1, 2, 3)]})
         self.assertIn("a.py:2 (m): cleared", fake.posted[0][1])
+
+    def test_his_unanswered_decisions_are_not_read_again(self):
+        old, new = said(60, repair.ZEUS, MARKED), said(62, repair.ZEUS, MARKED)
+        bot, ana = said(61, "tibi-terrabit[bot]", "noted"), said(63, "ana", "only the first")
+        self.assertEqual(repair.without_unanswered([old, bot, new], repair.by_a_person), [bot])
+        self.assertEqual(repair.without_unanswered([old, bot, new, ana], repair.by_a_person), [bot, new, ana])
 
     def test_asked_by_hand_at_any_hour(self):
         day = datetime.datetime.fromisoformat("2026-12-14T10:00:00+00:00")
