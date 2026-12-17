@@ -42,7 +42,7 @@ def problem(data):
         if len(paths) < MIN_PATHS:
             return f"done needs at least {MIN_PATHS} followed paths, each with file:line and why it is right"
     if data["decision"] != "cases":
-        return None
+        return "done with cases" if data["decision"] == "done" and data.get("cases") else None
     cases = data.get("cases")
     if not isinstance(cases, list) or not 1 <= len(cases) <= MAX_CASES:
         return f"cases must hold 1 to {MAX_CASES} cases"
@@ -73,7 +73,7 @@ def details(case):
             f"- **Comes from:** {case['source']}, not proven by a test yet")
 
 
-def body(data, cases, clean, suite):
+def body(data, cases, clean, listed=()):
     """The readable part of the comment on the issue."""
     parts = [f"**Zeus: {HEADINGS[data['decision']]}.** {clean(data['reason'])}"]
     for index, case in enumerate(cases, 1):
@@ -88,6 +88,11 @@ def body(data, cases, clean, suite):
     if paths:
         parts.append("<details><summary>The paths he followed</summary>\n\n" + "\n".join(
             f"- {clean(p['where'], 300)}: {clean(p.get('why'), 500)}" for p in paths[:25]) + "\n</details>")
+    if listed:
+        answers = {a.get("id"): a for a in data.get("sites") or [] if isinstance(a, dict)}
+        parts.append(f"<details><summary>The {len(listed)} places the script listed, all judged</summary>\n\n" + "\n".join(
+            f"- `{s['where']}`: {'**case ' + str(answers[s['id']]['case']) + '**, ' if answers[s['id']]['case'] else ''}"
+            f"{clean(answers[s['id']]['why'], 300)}" for s in listed) + "\n</details>")
     if str(data.get("question") or "").strip():
         parts.append(f"### To decide\n{clean(data['question'])}")
     return "\n\n".join(parts)

@@ -66,10 +66,11 @@ def plan(fake, **values):
         return repair.plan(fake, NIGHT)[:2]
 
 
-def apply(fake, decision):
+def apply(fake, decision, sites=()):
     with tempfile.TemporaryDirectory() as tmp, env():
         fp = repair.left_state(fake, 7, repair.merged_for(fake, 7))["fp"]
         Path(tmp, "judged.json").write_text(json.dumps({"issue": 7, "fp": fp}))
+        Path(tmp, "sites.json").write_text(json.dumps({"sites": list(sites)}))
         Path(tmp, "decision.json").write_text(json.dumps(decision))
         return repair.apply_leftover(fake, 7, tmp)
 
@@ -156,6 +157,18 @@ class TestLeftover(unittest.TestCase):
         fake = FakeIssue()
         apply(fake, {"decision": "done", "reason": "x", "paths": [{"where": f"a.py:{n} (m)", "why": "cleared"} for n in (1, 2, 3)]})
         self.assertIn("a.py:2 (m): cleared", fake.posted[0][1])
+
+    def test_no_listed_place_may_be_skipped(self):
+        sites = [{"id": n, "where": f"rma.py:{n} (fee)", "does": ["calls _prepare_invoice"]} for n in (1, 2)]
+        decision = {"decision": "cases", "reason": "x", "cases": [CASE], "sites": [{"id": 1, "case": 1, "why": "same"}]}
+        for second in (None, {"id": 2, "case": 0, "why": ""}, {"id": 2, "case": 2, "why": "no such case"}, {"id": 2, "why": "x"}):
+            fake = FakeIssue()
+            with self.assertRaises(SystemExit):
+                apply(fake, {**decision, "sites": decision["sites"] + ([second] if second else [])}, sites)
+            self.assertEqual(fake.posted, [])
+        fake = FakeIssue()
+        apply(fake, {**decision, "sites": decision["sites"] + [{"id": 2, "case": 0, "why": "cleared"}]}, sites)
+        self.assertIn("`rma.py:1 (fee)`: **case 1**, same", fake.posted[0][1])
 
     def test_his_unanswered_decisions_are_not_read_again(self):
         old, new = said(60, repair.ZEUS, MARKED), said(62, repair.ZEUS, MARKED)
