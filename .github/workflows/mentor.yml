@@ -331,7 +331,7 @@ jobs:
           github_token: ${{ steps.reviewtoken.outputs.token || secrets.GITHUB_TOKEN }}
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
           path_to_claude_code_executable: ${{ steps.claude.outputs.path }}
-          allowed_bots: argus-terrabit
+          allowed_bots: argus-terrabit,hefaistos-terrabit
           prompt: |
             Lucrezi ca Mentor pe PR-ul #${{ github.event.pull_request.number }}
             (bază ${{ github.event.pull_request.base.sha }}). Citește întâi `.mentor/MENTOR.md`

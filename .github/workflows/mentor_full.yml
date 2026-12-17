@@ -72,7 +72,8 @@ jobs:
     # job renders the screens it calls for, then sheet-check audits the sheet against them.
     # Not on drafts, forks, Mentor's own pushes or PRs labelled mentor-skip. A draft that
     # Argus moves to Ready carries Argus's app as sender (and actor): the action refuses
-    # bots, so each claude-code-action step below lists argus-terrabit in allowed_bots.
+    # bots, so each claude-code-action step below lists argus-terrabit in allowed_bots,
+    # and hefaistos-terrabit, whose fixes are pushed by its app.
     if: >-
       !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -285,7 +286,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
           path_to_claude_code_executable: ${{ steps.claude.outputs.path }}
-          allowed_bots: argus-terrabit
+          allowed_bots: argus-terrabit,hefaistos-terrabit
           prompt: |
             Lucrezi ca Mentor pe PR-ul #${{ github.event.pull_request.number }}
             (bază ${{ github.event.pull_request.base.sha }}). Citește întâi `.mentor/MENTOR.md`
@@ -542,7 +543,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
           path_to_claude_code_executable: ${{ steps.claude.outputs.path }}
-          allowed_bots: argus-terrabit
+          allowed_bots: argus-terrabit,hefaistos-terrabit
           prompt: |
             Lucrezi ca Mentor pe PR-ul #${{ github.event.pull_request.number }}
             (bază ${{ github.event.pull_request.base.sha }}). Citește întâi `.mentor/MENTOR.md`
@@ -586,7 +587,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
           path_to_claude_code_executable: ${{ steps.claude.outputs.path }}
-          allowed_bots: argus-terrabit
+          allowed_bots: argus-terrabit,hefaistos-terrabit
           prompt: |
             Lucrezi ca Mentor pe PR-ul #${{ github.event.pull_request.number }}
             (bază ${{ github.event.pull_request.base.sha }}). Citește întâi `.mentor/MENTOR.md`
@@ -615,7 +616,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
           path_to_claude_code_executable: ${{ steps.claude.outputs.path }}
-          allowed_bots: argus-terrabit
+          allowed_bots: argus-terrabit,hefaistos-terrabit
           prompt: |
             Lucrezi ca Mentor pe PR-ul #${{ github.event.pull_request.number }}
             (bază ${{ github.event.pull_request.base.sha }}). Citește întâi `.mentor/MENTOR.md`
@@ -659,7 +660,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
           path_to_claude_code_executable: ${{ steps.claude.outputs.path }}
-          allowed_bots: argus-terrabit
+          allowed_bots: argus-terrabit,hefaistos-terrabit
           prompt: |
             Lucrezi ca Mentor pe PR-ul #${{ github.event.pull_request.number }}
             (bază ${{ github.event.pull_request.base.sha }}). Citește întâi `.mentor/MENTOR.md`
@@ -688,7 +689,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
           path_to_claude_code_executable: ${{ steps.claude.outputs.path }}
-          allowed_bots: argus-terrabit
+          allowed_bots: argus-terrabit,hefaistos-terrabit
           prompt: |
             Lucrezi ca Mentor pe PR-ul #${{ github.event.pull_request.number }}
             (bază ${{ github.event.pull_request.base.sha }}). Citește întâi `.mentor/MENTOR.md`
@@ -732,7 +733,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
           path_to_claude_code_executable: ${{ steps.claude.outputs.path }}
-          allowed_bots: argus-terrabit
+          allowed_bots: argus-terrabit,hefaistos-terrabit
           prompt: |
             Lucrezi ca Mentor pe PR-ul #${{ github.event.pull_request.number }}
             (bază ${{ github.event.pull_request.base.sha }}). Citește întâi `.mentor/MENTOR.md`
@@ -761,7 +762,7 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
           path_to_claude_code_executable: ${{ steps.claude.outputs.path }}
-          allowed_bots: argus-terrabit
+          allowed_bots: argus-terrabit,hefaistos-terrabit
           prompt: |
             Lucrezi ca Mentor pe PR-ul #${{ github.event.pull_request.number }}
             (bază ${{ github.event.pull_request.base.sha }}). Citește întâi `.mentor/MENTOR.md`

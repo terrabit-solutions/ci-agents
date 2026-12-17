@@ -25,7 +25,7 @@ import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from check_repair import path_problem  # noqa: E402
-from publish import ASSISTED_BY, FOOTER, MARKER, NUMBER, REPO, VERSION, add_labels, api, bullets, details  # noqa: E402
+from publish import ASSISTED_BY, FOOTER, MARKER, NUMBER, REPO, VERSION, add_labels, api, bullets, create_tree, details  # noqa: E402
 
 PR = int(os.environ["PR"])
 HEAD = os.environ["HEAD"]
@@ -56,9 +56,9 @@ def push(result_dir, result, message):
         mode = "100755" if result.get("modes", {}).get(path) == "100755" else "100644"
         tree.append({"path": path, "mode": mode, "type": "blob", "sha": blob["sha"]})
     base_tree = api("GET", f"repos/{REPO}/git/commits/{HEAD}")["tree"]["sha"]
-    new_tree = api("POST", f"repos/{REPO}/git/trees", {"base_tree": base_tree, "tree": tree})
+    new_tree = create_tree(base_tree, tree)
     commit = api("POST", f"repos/{REPO}/git/commits",
-                 {"message": message, "tree": new_tree["sha"], "parents": [HEAD]})
+                 {"message": message, "tree": new_tree, "parents": [HEAD]})
     # 422: not a fast-forward, someone pushed in between.
     if api("PATCH", f"repos/{REPO}/git/refs/{ref}", {"sha": commit["sha"], "force": False}, allow=(422,)) is None:
         return None

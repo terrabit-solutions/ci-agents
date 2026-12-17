@@ -25,6 +25,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -59,6 +60,18 @@ def api(method, path, payload=None, allow=()):
         if error.code in allow:
             return None
         sys.exit(f"GitHub {method} {path}: {error.code} {error.read().decode()[:500]}")
+
+
+def create_tree(base_tree, tree):
+    """The tree's sha. GitHub can answer 422 "not a valid blob" for a blob it has just made
+    (bitshop, run 49952369492: the same call passed minutes later), so it is asked again."""
+    payload = {"base_tree": base_tree, "tree": tree}
+    for pause in (3, 10, 30):
+        created = api("POST", f"repos/{REPO}/git/trees", payload, allow=(422,))
+        if created:
+            return created["sha"]
+        time.sleep(pause)
+    return api("POST", f"repos/{REPO}/git/trees", payload)["sha"]
 
 
 def comment(body):
@@ -98,9 +111,9 @@ def push_branch(result_dir, result, message):
             content = base64.b64encode(handle.read()).decode()
         blob = api("POST", f"repos/{REPO}/git/blobs", {"content": content, "encoding": "base64"})
         tree.append({"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
-    new_tree = api("POST", f"repos/{REPO}/git/trees", {"base_tree": base_tree, "tree": tree})
+    new_tree = create_tree(base_tree, tree)
     commit = api("POST", f"repos/{REPO}/git/commits",
-                 {"message": message, "tree": new_tree["sha"], "parents": [base]})
+                 {"message": message, "tree": new_tree, "parents": [base]})
     ref = f"heads/{branch}"
     if api("GET", f"repos/{REPO}/git/ref/{ref}", allow=(404,)):
         api("PATCH", f"repos/{REPO}/git/refs/{ref}", {"sha": commit["sha"], "force": True})
