@@ -34,10 +34,10 @@ class TestCheckResult(unittest.TestCase):
         subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
         (self.repo / ".hefaistos").mkdir()
 
-    def check(self, outcome):
+    def check(self, outcome, log="/dev/null"):
         """result.json as check_result.py writes it, or None."""
         subprocess.run(
-            [sys.executable, "-I", str(ROOT / "hefaistos" / "check_result.py"), "mod", "7", "/dev/null", ".hefaistos/out"],
+            [sys.executable, "-I", str(ROOT / "hefaistos" / "check_result.py"), "mod", "7", log, ".hefaistos/out"],
             cwd=self.repo, check=True, capture_output=True, env={**os.environ, "CLAUDE_OUTCOME": outcome},
         )
         path = self.repo / ".hefaistos" / "out" / "result.json"
@@ -54,6 +54,18 @@ class TestCheckResult(unittest.TestCase):
         (self.repo / TEST_FILE).parent.mkdir(parents=True)
         (self.repo / TEST_FILE).write_text("")
         self.assertEqual(self.check("failure")["verdict"], "not_reproduced")
+
+    def test_reproduced_but_pre_commit_fails_is_not_published(self):
+        (self.repo / TEST_FILE).parent.mkdir(parents=True)
+        (self.repo / TEST_FILE).write_text("")
+        (self.repo / ".hefaistos" / "report.json").write_text('{"verdict": "reproduced"}')
+        (self.repo / ".hefaistos" / "checks.log").write_text("ruff....Passed\nexcept-pass at line 54\n")
+        (self.repo / "log").write_text("FAIL: TestRepro7.test_x\n")
+        (self.repo / ".git" / "info" / "exclude").write_text("log\n")
+        for status, verdict, checks in (("1", "unchecked", "except-pass at line 54"), ("0", "reproduced", "")):
+            with mock.patch.dict(os.environ, {"CHECKS_STATUS": status}):
+                result = self.check("success", "log")
+            self.assertEqual((result["verdict"], result["checks"]), (verdict, checks))
 
     def test_finished_step_without_a_report_keeps_the_verdict(self):
         self.assertEqual(self.check("success")["verdict"], "not_reproduced")

@@ -2,6 +2,7 @@
 """Hefaistos's verdict, decided by the workflow, not by Claude.
 
     python3 -I hefaistos/check_result.py <module> <number> <log> <out_dir>
+    python3 -I hefaistos/check_result.py --changed     # the files changed so far, for run_checks.sh
 
 Run after Claude, in the suite's checkout, once the workflow has run .hefaistos/run_test.sh
 one last time (<log> is that run's log). It:
@@ -16,6 +17,8 @@ one last time (<log> is that run's log). It:
 Final verdict:
   reproduced      Claude says reproduced and the last run failed;
   odoo_bug        Claude says the fault is in standard Odoo (the test is kept in the comment);
+  unchecked       reproduced, but the suite's pre-commit hooks do not pass (CHECKS_STATUS,
+                  .hefaistos/checks.log of run_checks.sh): nothing is pushed;
   not_reproduced  everything else (passed, broken or Claude says so).
 
 No verdict, and no result.json, when Claude's step failed (CLAUDE_OUTCOME=failure) and left
@@ -61,6 +64,18 @@ def changed_paths():
     return [entry for entry in parse_status(out) if entry not in baseline]
 
 
+def checks_problem():
+    """What the suite's pre-commit hooks still complain about, or "" (run_checks.sh)."""
+    if os.environ.get("CHECKS_STATUS", "0") == "0":
+        return ""
+    try:
+        with open(".hefaistos/checks.log", errors="replace") as handle:
+            lines = [line for line in handle.read().splitlines() if not line.endswith(("Passed", "Skipped"))]
+    except OSError:
+        lines = []
+    return "\n".join(lines)[-4000:].strip() or "pre-commit could not run"
+
+
 def classify(log_text, number):
     cls = f"TestRepro{number}"
     if re.search(r"(SyntaxError|ImportError|ModuleNotFoundError|IndentationError)\b", log_text) and \
@@ -80,6 +95,10 @@ def classify(log_text, number):
 
 
 def main():
+    if sys.argv[1] == "--changed":
+        print("\n".join(path for code, path in changed_paths()
+                        if "D" not in code and not path.startswith((".hefaistos/", ".ci-agents/"))))
+        return
     module, number, log_path, out_dir = sys.argv[1:5]
     test_file = f"{module}/tests/test_repro_{number}.py"
     if os.environ.get("CLAUDE_OUTCOME") == "failure" and not os.path.exists(test_file) \
@@ -123,7 +142,7 @@ def main():
     elif claimed == "odoo_bug":
         verdict = "odoo_bug"
     elif claimed == "reproduced" and outcome == "failed":
-        verdict = "reproduced"
+        verdict = "unchecked" if checks_problem() else "reproduced"
     else:
         verdict = "not_reproduced"
         if claimed == "reproduced":
@@ -148,6 +167,7 @@ def main():
         "files": allowed,
         "report": report,
         "log_excerpt": excerpt[-6000:],
+        "checks": checks_problem(),
     }
     with open(os.path.join(out_dir, "result.json"), "w") as handle:
         json.dump(result, handle, ensure_ascii=False, indent=2)

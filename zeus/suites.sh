@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The other suites, for Zeus to read: zeus/suites.sh <dir> <version> <this repository>
+# The other suites and standard Odoo, for Zeus to read: zeus/suites.sh <dir> <version> <this repository>
 # Only the code and the readmes, one commit deep. SUITES_TOKEN reads the private ones and is
 # never written to disk. A suite that cannot be cloned is left out, with a warning.
 set -u
@@ -21,4 +21,10 @@ for repo in terrabit-solutions/{bitshop,bitshop_ent,bitshop_delivery,bitshop_edi
   ) || { echo "::warning::$repo could not be cloned: Zeus judges without it."; rm -rf "$target"; }
   rm -rf "$target/.git"
 done
+# Standard Odoo, only the code: many paths go through it (a wizard that calls the suite's override).
+git clone -q --depth 1 --branch "$version" --filter=blob:none --no-checkout https://github.com/odoo/odoo.git "$dir/odoo" \
+  && git -C "$dir/odoo" sparse-checkout set --no-cone '/addons/**/*.py' '/odoo/**/*.py' '!tests/' '!/addons/l10n_*/' '/addons/l10n_ro*/**/*.py' \
+  && git -C "$dir/odoo" checkout -q "$version" \
+  || { echo "::warning::odoo could not be cloned: Zeus judges without it."; rm -rf "$dir/odoo"; }
+rm -rf "$dir/odoo/.git"
 ls "$dir"

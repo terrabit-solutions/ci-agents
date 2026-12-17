@@ -143,11 +143,17 @@ class TestLeftover(unittest.TestCase):
         for decision in ({"decision": "repair", "reason": "x"}, {"decision": "cases", "reason": "x", "cases": []},
                          {"decision": "cases", "reason": "x", "cases": [{**CASE, "where": ""}]},
                          {"decision": "cases", "reason": "x", "cases": [{**CASE, "repo": "../x"}]},
-                         {"decision": "cases", "reason": "x", "cases": [CASE] * 7}, {"decision": "ask", "reason": "x"}):
+                         {"decision": "cases", "reason": "x", "cases": [CASE] * 7}, {"decision": "done", "reason": "x"},
+                         {"decision": "done", "reason": "x", "paths": [{"where": "a.py", "why": "y"}] * 3}, {"decision": "ask", "reason": "x"}):
             fake = FakeIssue()
             with self.assertRaises(SystemExit):
                 apply(fake, decision)
             self.assertEqual(fake.posted, [])
+
+    def test_done_shows_the_paths(self):
+        fake = FakeIssue()
+        apply(fake, {"decision": "done", "reason": "x", "paths": [{"where": f"a.py:{n} (m)", "why": "cleared"} for n in (1, 2, 3)]})
+        self.assertIn("a.py:2 (m): cleared", fake.posted[0][1])
 
     def test_asked_by_hand_at_any_hour(self):
         day = datetime.datetime.fromisoformat("2026-12-14T10:00:00+00:00")

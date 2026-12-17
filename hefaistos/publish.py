@@ -141,7 +141,12 @@ def main():
     others = report.get("other_paths") or []
     others = f"## Other paths, seen in the code and not tested\n{bullets(others)}\n\n" if isinstance(others, list) and others else ""
 
-    if verdict == "reproduced":
+    if verdict == "unchecked":
+        comment(f"{TECHNICAL}\n"
+                "Hefaistos reproduced the bug, but his test does not pass the pre-commit hooks of the suite, "
+                "so nothing was pushed. Set `repro` to try again.\n\n"
+                f"{details('pre-commit', result.get('checks') or '')}\n\n{test_code(result_dir, result)}")
+    elif verdict == "reproduced":
         title = (summary or f"reproduce #{NUMBER}")[:120]
         message = (f"[REPRO] {module}: {title}\n\n"
                    f"Test that reproduces #{NUMBER}; it fails until the bug is fixed.\n\n"

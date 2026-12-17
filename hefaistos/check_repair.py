@@ -14,7 +14,8 @@ codes). A repair counts as "fixed" only when Claude says so and:
   - every change is inside <module>/, outside its tests, security and generated pages
     (path_problem, checked again by publish_repair.py where the write token is);
   - the manifest differs only by a higher version, and readme/HISTORY.md has its entry;
-  - the reproduction test and all the module's tests pass.
+  - the reproduction test and all the module's tests pass;
+  - the suite's pre-commit hooks pass on the files of the PR (run_checks.sh).
 Otherwise the verdict is Claude's own refusal (needs_decision, elsewhere) or not_fixed, and
 nothing is pushed: publish_repair.py comments, with the diff.
 
@@ -31,7 +32,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from check_result import changed_paths, classify  # noqa: E402
+from check_result import changed_paths, checks_problem, classify  # noqa: E402
 
 VERDICTS = {"fixed", "needs_decision", "elsewhere", "not_fixed"}
 # What a repair may never touch, inside the module.
@@ -174,6 +175,8 @@ def main():
             problems.append(f"the reproduction test does not pass ({outcome}: {detail})")
         if not module_ok:
             problems.append(f"the tests of the module do not pass ({module_detail})")
+        if checks_problem():
+            problems.append("the suite's pre-commit hooks do not pass")
         if not problems:
             verdict = "fixed"
 
@@ -196,6 +199,7 @@ def main():
         "modes": {path: "100755" if os.access(path, os.X_OK) else "100644" for path in files},
         "repro": f"{outcome} ({detail})",
         "module_tests": module_detail,
+        "checks": checks_problem(),
         "report": report,
         "diff": diff[:20000] + ("\n... (cut)" if len(diff) > 20000 else ""),
         "log_excerpt": excerpt(module_text if repro_ok else repro_text),
