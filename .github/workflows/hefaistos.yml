@@ -59,9 +59,9 @@ on:
         type: string
         default: "19.0,18.0"
       trusted-bots:
-        description: Bots whose new issues start a reproduction like a member's (comma separated logins).
+        description: Bots whose new issues start a reproduction like a member's (comma separated logins). Hefaistos's app opens the cases Zeus split from an issue and a person accepted.
         type: string
-        default: "tibi-terrabit[bot]"
+        default: "tibi-terrabit[bot],hefaistos-terrabit[bot]"
       trusted-dispatchers:
         description: Bots that may start a reproduction through workflow_dispatch (Zeus's queue dispatches with the caller's GITHUB_TOKEN, as github-actions[bot]).
         type: string

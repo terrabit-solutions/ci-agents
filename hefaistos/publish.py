@@ -137,6 +137,9 @@ def main():
     accounting = bool(report.get("accounting"))
     summary = (report.get("summary") or "").strip()
     log = details("Last test run", result.get("log_excerpt", ""))
+    # Also on the issue: the repair rewrites the PR's description, and Zeus reads them later.
+    others = report.get("other_paths") or []
+    others = f"## Other paths, seen in the code and not tested\n{bullets(others)}\n\n" if isinstance(others, list) and others else ""
 
     if verdict == "reproduced":
         title = (summary or f"reproduce #{NUMBER}")[:120]
@@ -148,7 +151,7 @@ def main():
             f"Reproduces #{NUMBER} with a failing test. **Only the test, not the fix**: the tests "
             f"of this PR fail until the fix is added on this branch.\n\n"
             f"## What the test shows\n{report.get('demonstrates') or summary}\n\n"
-            f"## Suspected code\n{report.get('suspect') or '(not reported)'}\n\n"
+            f"## Suspected code\n{report.get('suspect') or '(not reported)'}\n\n{others}"
             f"## Test\n`{', '.join(result['files'])}`, class `TestRepro{NUMBER}`. "
             f"Last run on `{VERSION}`: {result['outcome']} ({result['detail']}).\n\n"
             f"{log}\n\nRefs #{NUMBER}\n\nAssisted-by: {ASSISTED_BY}"
@@ -165,7 +168,7 @@ def main():
             })
         add_labels(pr["number"], ["wip"] + (["needs-pacioli"] if accounting else []))
         comment(f"Reproduced: {pr['html_url']} (draft, test only, commit {sha[:10]}).\n\n"
-                f"{report.get('demonstrates') or summary}")
+                f"{report.get('demonstrates') or summary}\n\n{others}".rstrip())
     elif verdict == "odoo_bug":
         comment(
             f"**Odoo standard bug**: Hefaistos traced the behaviour to standard Odoo code, "
