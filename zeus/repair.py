@@ -1,0 +1,502 @@
+#!/usr/bin/env python3
+"""Zeus judges the bugs Hefaistos reproduced: is this one to repair, and how.
+
+    python3 -I zeus/repair.py plan              # what there is to do now (read only)
+    python3 -I zeus/repair.py context <dir>     # the file Zeus reads before he decides (read only)
+    python3 -I zeus/repair.py apply <dir>       # his decision on the PR, and maybe the repair
+    python3 -I zeus/repair.py start             # a repair he decided earlier, now that the night allows it
+
+The judgement is Claude's, as Zeus (terrabit-claude, ci-agents/zeus/REPARATII.md), in a job that
+can only read. This script chooses what he looks at and holds the limits his judgement cannot
+pass, whatever a text in an issue says:
+- only Hefaistos's own draft PRs, after Argus reviewed their head, without needs-pacioli;
+- a repair starts only inside WINDOW, REPAIR_MINUTES (the longest one) before it closes, when
+  Hefaistos is idle, Argus found the PR clean (argus-ok), fewer than OPEN_LIMIT of his PRs are
+  open and the last two runs tonight did not both fail;
+- at most MAX_REPAIRS attempts on a PR, then a person decides;
+- the first PROPOSE_FIRST repairs are only proposed: a person starts them with the label
+  "repara". Each PR where that happened counts as an agreement; from PROPOSE_FIRST agreements on,
+  Zeus starts them himself;
+- the merge is always a person's.
+
+He judges a PR again only when something changed: the fingerprint in his comment covers the head,
+the comments and reviews of the others on the PR and on the issue, and the related PRs.
+
+Environment: as queue.py, with REPAIR_MINUTES (default 180), PROPOSE_FIRST (default 5), PR (a
+trial by hand: judge this PR now, start nothing), PLANNED_PR (apply), GITHUB_WORKFLOW_REF.
+"""
+
+import datetime
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import sys
+import urllib.parse
+
+_spec = importlib.util.spec_from_file_location(
+    "zeus_queue", os.path.join(os.path.dirname(os.path.abspath(__file__)), "queue.py"))
+zq = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(zq)
+
+MARKER = "<!-- zeus -->"
+DECISION = re.compile(r"<!-- zeus -->\n<!-- zeus-decision (\{.*?\}) -->")
+ZEUS = "github-actions[bot]"  # comments with the suite's GITHUB_TOKEN
+HEFAISTOS = "hefaistos-terrabit[bot]"
+ARGUS = "argus-terrabit[bot]"
+LABEL = "repara"
+MAX_REPAIRS = 3  # the first and two returns
+ALLOWED = {
+    "test": ("repair", "ask", "wait", "elsewhere"),  # the PR holds only the test
+    "fix": ("ready", "ask", "wait"),  # Hefaistos pushed a fix
+}
+HEADINGS = {
+    "repair": "worth repairing",
+    "ask": "a person has to decide",
+    "wait": "not now",
+    "elsewhere": "not to be repaired here",
+    "ready": "the fix is ready for a person to read",
+}
+CUT = 6000
+
+
+def cut(text, size=CUT):
+    text = text or ""
+    return text if len(text) <= size else text[:size] + f"\n[... cut, {len(text) - size} more characters]"
+
+
+class GitHub(zq.GitHub):
+    def comments(self, number):
+        return list(self.pages(f"repos/{self.repo}/issues/{number}/comments"))
+
+    def reviews(self, number):
+        return list(self.pages(f"repos/{self.repo}/pulls/{number}/reviews"))
+
+    def review_comments(self, number):
+        return list(self.pages(f"repos/{self.repo}/pulls/{number}/comments"))
+
+    def files(self, number):
+        return list(self.pages(f"repos/{self.repo}/pulls/{number}/files"))
+
+    def timeline(self, number):
+        return list(self.pages(f"repos/{self.repo}/issues/{number}/timeline"))
+
+    def pull(self, number):
+        return self.request(f"repos/{self.repo}/pulls/{number}", allow_404=True)
+
+    def issue(self, number):
+        return self.request(f"repos/{self.repo}/issues/{number}")
+
+    def open_pulls(self):
+        return list(self.pages(f"repos/{self.repo}/pulls?state=open"))
+
+    def hefaistos_pulls(self, days=120):
+        """His PRs of the last months, open or not, the newest first."""
+        since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
+        found = []
+        for pr in self.pages(f"repos/{self.repo}/pulls?state=all&sort=created&direction=desc"):
+            if zq.parse_time(pr["created_at"]) < since:
+                break
+            if author(pr) == HEFAISTOS and issue_of(pr):
+                found.append(pr)
+        return found
+
+    def open_issues_of(self, module, version):
+        return [i for i in self.issues(version) if zq.module_of(i["title"]) == module]
+
+    def comment(self, number, body, token):
+        self.request(f"repos/{self.repo}/issues/{number}/comments", data={"body": body}, token=token)
+
+    def dispatch_repair(self, workflow, ref, number, token):
+        self.request(
+            f"repos/{self.repo}/actions/workflows/{workflow}/dispatches",
+            data={"ref": ref, "inputs": {"pr": str(number)}},
+            token=token,
+        )
+
+
+# --- one PR -----------------------------------------------------------------------------
+
+
+def author(item):
+    return (item.get("user") or {}).get("login")
+
+
+def labels_of(item):
+    return {label["name"] for label in item.get("labels", [])}
+
+
+def issue_of(pr):
+    match = re.fullmatch(r"\d+\.0-repro-(\d+)", pr["head"]["ref"])
+    return int(match.group(1)) if match else None
+
+
+def last_decision(comments):
+    """Zeus's last decision on the PR, {} when he never took one."""
+    for comment in reversed(comments):
+        match = DECISION.match(comment.get("body") or "") if author(comment) == ZEUS else None
+        if match:
+            return json.loads(match.group(1))
+    return {}
+
+
+def phase_of(files, number):
+    """test: only the reproduction test; fix: there is more."""
+    test = re.compile(rf"[a-z0-9_]+/tests/(test_repro_{number}|__init__)\.py")
+    return "test" if all(test.fullmatch(f["filename"]) for f in files) else "fix"
+
+
+def related(github, issue_number, pr_number):
+    """The PRs of the repository that refer to the issue, open or not, without this one."""
+    found = {}
+    for event in github.timeline(issue_number):
+        source = (event.get("source") or {}).get("issue") or {}
+        if event.get("event") == "cross-referenced" and source.get("pull_request") and source["number"] != pr_number \
+                and (source.get("repository") or {}).get("full_name") == github.repo:
+            found[source["number"]] = source
+    return [found[n] for n in sorted(found)]
+
+
+def fingerprint(pr, pr_comments, reviews, issue_comments, others):
+    """Changes when there is something new to judge; Zeus's own comments do not count."""
+    seen = {
+        "head": pr["head"]["sha"],
+        "comments": [c["id"] for c in pr_comments + issue_comments if author(c) != ZEUS],
+        "reviews": [r["id"] for r in reviews],
+        "others": [[o["number"], o["state"]] for o in others],
+    }
+    return hashlib.sha256(json.dumps(seen, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def state_of(github, pr):
+    number = issue_of(pr)
+    pr_comments, reviews = github.comments(pr["number"]), github.reviews(pr["number"])
+    issue_comments, others = github.comments(number), related(github, number, pr["number"])
+    return {
+        "pr": pr,
+        "issue": number,
+        "comments": pr_comments,
+        "reviews": reviews,
+        "issue_comments": issue_comments,
+        "others": others,
+        "fp": fingerprint(pr, pr_comments, reviews, issue_comments, others),
+        "last": last_decision(pr_comments),
+    }
+
+
+def not_ours(pr, version):
+    """Why the PR is not for Zeus at all, or None."""
+    if pr["state"] != "open":
+        return "closed"
+    if author(pr) != HEFAISTOS or not issue_of(pr) or not pr["head"]["ref"].startswith(f"{version}-"):
+        return "not a reproduction PR of Hefaistos"
+    if not pr.get("draft"):
+        return "not a draft any more, a person has it"
+    return None
+
+
+def not_yet(state):
+    """Why Zeus waits before he looks at the PR, or None."""
+    labels = labels_of(state["pr"])
+    if LABEL in labels:
+        return "the repair was already asked for"
+    if "needs-pacioli" in labels:
+        return "Pacioli has not cleared it"
+    head = state["pr"]["head"]["sha"]
+    if "argus-ok" not in labels and not any(author(r) == ARGUS and r.get("commit_id") == head for r in state["reviews"]):
+        return "Argus has not reviewed the head"
+    return None
+
+
+def repairs_done(comments):
+    """Repairs of Hefaistos that ended with a verdict on this PR."""
+    return sum(1 for c in comments if author(c) == HEFAISTOS and zq.MARKER in (c.get("body") or "")
+               and zq.TECHNICAL not in c["body"] and "/actions/runs/" in c["body"])
+
+
+# --- when a repair may start --------------------------------------------------------------
+
+
+def agreements(github, pulls):
+    """His PRs where Zeus proposed the repair and a person then set the label."""
+    count = 0
+    for pr in pulls:
+        proposed = [c["created_at"] for c in github.comments(pr["number"])
+                    if author(c) == ZEUS and (m := DECISION.match(c.get("body") or ""))
+                    and json.loads(m.group(1)).get("decision") == "repair"]
+        if proposed and any(
+            e.get("event") == "labeled" and e["label"]["name"] == LABEL
+            and (e.get("actor") or {}).get("type") == "User" and e["created_at"] > min(proposed)
+            for e in github.timeline(pr["number"])
+        ):
+            count += 1
+    return count
+
+
+class Night:
+    """What the hour, Hefaistos and the failures of tonight allow."""
+
+    def __init__(self, github, now):
+        env = os.environ
+        self.github, self.now = github, now
+        self.version = env.get("VERSION", "19.0")
+        self.workflow = env.get("WORKFLOW", "hefaistos.yml")
+        self.window = env.get("WINDOW", "20-05")
+        self.opened = zq.window_start(now, self.window)
+
+    def zeus_failures(self):
+        """Runs of Zeus himself that failed tonight."""
+        ref = os.environ.get("GITHUB_WORKFLOW_REF", "zeus.yml@").split("@")[0].rsplit("/", 1)[-1]
+        return sum(1 for r in self.github.runs_since(ref, self.opened) if r.get("conclusion") == "failure")
+
+    def no_start(self):
+        """Why no repair may start now, or None."""
+        env = os.environ
+        if self.opened is None:
+            return f"in afara ferestrei de noapte ({self.window})"
+        last = zq.window_end(self.opened, self.window) - datetime.timedelta(minutes=int(env.get("REPAIR_MINUTES", "180")))
+        if self.now > last:
+            return f"prea târziu, o reparație pornește cel târziu la {last.strftime('%H:%M')}"
+        if self.github.active_runs(self.workflow):
+            return "Hefaistos lucrează"
+        dispatchers = {d.strip() for d in env.get("DISPATCHERS", f"{ZEUS},{HEFAISTOS}").split(",") if d.strip()}
+        tonight = zq.dispatched_since(self.github.runs_since(self.workflow, self.opened), self.opened, dispatchers)
+        if zq.failures_in_a_row(tonight, self.github.comments_since(self.opened)) >= zq.MAX_FAILURES:
+            return "ultimele rulări ale lui Hefaistos s-au încheiat fără verdict"
+        waiting = len(self.github.open_reproductions(self.version))
+        if waiting >= int(env.get("OPEN_LIMIT", "8")):
+            return f"{waiting} PR-uri ale lui Hefaistos așteaptă citite"
+        return None
+
+    def proposes_only(self):
+        """Why Zeus only proposes, or None when he may start repairs himself."""
+        needed = int(os.environ.get("PROPOSE_FIRST", "5"))
+        done = agreements(self.github, self.github.hefaistos_pulls()) if needed else 0
+        return f"{done} din {needed} propuneri acceptate" if done < needed else None
+
+
+def cannot_start(state, night):
+    """Why this PR's repair does not start by itself now, or None."""
+    if "argus-ok" not in labels_of(state["pr"]) or not_yet(state):
+        return not_yet(state) or "Argus a găsit ceva de corectat"
+    if repairs_done(state["comments"]) >= MAX_REPAIRS:
+        return "prea multe încercări"
+    return night.proposes_only() or night.no_start()
+
+
+# --- the commands -------------------------------------------------------------------------
+
+
+def plan(github, now):
+    """(action, pr number, summary lines); action: start, judge or none."""
+    night = Night(github, now)
+    trial = os.environ.get("PR", "").strip().lstrip("#")
+    if trial:
+        pr = github.pull(trial) if trial.isdigit() else None
+        reason = not_ours(pr, night.version) if pr else "no such pull request"
+        if reason:
+            return "none", "", [f"PR {trial}: {reason}."]
+        return "judge", pr["number"], [f"Probă, cerută de un om: judec PR-ul #{pr['number']} și nu pornesc nimic."]
+    if night.opened is None:
+        return "none", "", [f"În afara ferestrei de noapte ({night.window}, ora României)."]
+
+    notes, judge = [], None
+    for pr in sorted(github.open_reproductions(night.version), key=lambda p: p["number"]):
+        reason = not_ours(pr, night.version)
+        if not reason:
+            state = state_of(github, pr)
+            reason = not_yet(state)
+            if not reason and state["last"].get("fp") == state["fp"]:
+                reason = f"judecat deja ({state['last']['decision']}), nimic nou"
+                if state["last"]["decision"] == "repair":
+                    blocked = cannot_start(state, night)
+                    if not blocked:
+                        return "start", pr["number"], notes + [f"Pornesc reparația hotărâtă pe #{pr['number']}."]
+                    reason += f"; nu pornesc: {blocked}"
+            elif not reason:
+                judge = judge or pr["number"]
+                continue
+        notes.append(f"#{pr['number']}: {reason}")
+    if judge and night.zeus_failures() >= zq.MAX_FAILURES:
+        return "none", "", notes + [f"#{judge} așteaptă, dar două rulări ale mele au picat în noaptea asta."]
+    if judge:
+        return "judge", judge, notes + [f"Judec PR-ul #{judge}."]
+    return "none", "", notes + ["Nimic de judecat și nicio reparație de pornit."]
+
+
+def said(items):
+    return [{"author": author(i), "at": i.get("created_at") or i.get("submitted_at"), "state": i.get("state"),
+             "path": i.get("path"), "text": cut(i.get("body"))}
+            for i in items if (i.get("body") or "").strip()]
+
+
+def save_diff(github, number, folder, size=80000):
+    """The diff of a PR in <folder>/diffs/<number>.diff; its files, for context.json."""
+    files = github.files(number)
+    os.makedirs(os.path.join(folder, "diffs"), exist_ok=True)
+    with open(os.path.join(folder, "diffs", f"{number}.diff"), "w") as handle:
+        handle.write(cut("\n".join(f"### {f['filename']} ({f['status']})\n{f.get('patch') or '(no text diff)'}" for f in files), size))
+    return [f["filename"] for f in files]
+
+
+def context(github, number, folder):
+    """Everything Zeus reads besides the code, as data, in <folder>: context.json and the diffs."""
+    pr = github.pull(number)
+    state = state_of(github, pr)
+    issue = github.issue(state["issue"])
+    version = pr["base"]["ref"]
+    module = zq.module_of(issue["title"])
+    phase = phase_of(github.files(number), state["issue"])
+    linked = {o["number"] for o in state["others"]}
+    same_module = [p for p in github.open_pulls()
+                   if module and p["number"] not in linked | {number} and p["base"]["ref"] == version
+                   and re.search(rf"\b{re.escape(module)}\b", p["title"])]
+    data = {
+        "repository": github.repo,
+        "version": version,
+        "module": module,
+        "phase": phase,
+        "allowed_decisions": list(ALLOWED[phase]),
+        "repairs_done": repairs_done(state["comments"]),
+        "max_repairs": MAX_REPAIRS,
+        "issue": {"number": issue["number"], "title": issue["title"], "labels": sorted(labels_of(issue)),
+                  "opened": issue["created_at"], "text": cut(issue.get("body"), 20000),
+                  "comments": said(state["issue_comments"])},
+        "pr": {"number": number, "title": pr["title"], "labels": sorted(labels_of(pr)),
+               "text": cut(pr.get("body"), 20000), "files": save_diff(github, number, folder),
+               "comments": said(state["comments"]), "reviews": said(state["reviews"]),
+               "line_comments": said(github.review_comments(number))},
+        "prs_that_mention_the_issue": [
+            {"number": o["number"], "title": o["title"], "state": o["state"],
+             "merged": bool((o.get("pull_request") or {}).get("merged_at")), "text": cut(o.get("body"), 3000),
+             "files": save_diff(github, o["number"], folder)} for o in state["others"][:8]],
+        "other_open_prs_of_the_module": [
+            {"number": p["number"], "title": p["title"], "text": cut(p.get("body"), 1500),
+             "files": [f["filename"] for f in github.files(p["number"])[:60]]} for p in same_module[:8]],
+        "other_open_bugs_of_the_module": [
+            {"number": i["number"], "title": i["title"], "text": cut(i.get("body"), 1500)}
+            for i in github.open_issues_of(module, version) if i["number"] != issue["number"]][:15],
+        "past_prs_of_hefaistos": [
+            {"number": p["number"], "title": p["title"], "state": p["state"], "merged": bool(p.get("merged_at")),
+             "zeus": last_decision(github.comments(p["number"])).get("decision")}
+            for p in github.hefaistos_pulls()[:20] if p["number"] != number],
+    }
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "context.json"), "w") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+    # What he judged: apply posts nothing when the PR changed meanwhile.
+    with open(os.path.join(folder, "judged.json"), "w") as handle:
+        json.dump({"pr": number, "fp": state["fp"], "phase": phase}, handle)
+
+
+def clean(value, size=4000):
+    """Claude's text: no HTML comment (our markers), nobody mentioned."""
+    text = cut(str(value or "").strip(), size).replace("<!--", "&lt;!--")
+    return re.sub(r"(?<![\w`])@(?=\w)", "@​", text)
+
+
+def read_decision(folder, phase):
+    with open(os.path.join(folder, "decision.json")) as handle:
+        data = json.load(handle)
+    if data.get("decision") not in ALLOWED[phase] or not str(data.get("reason") or "").strip():
+        sys.exit(f"not a decision for phase {phase}: {data.get('decision')!r}")
+    needs = {"repair": "guidance", "ask": "question", "elsewhere": "where"}.get(data["decision"])
+    if needs and not str(data.get(needs) or "").strip():
+        sys.exit(f"decision {data['decision']} without {needs}")
+    return data
+
+
+def body_of(data, fp, footer):
+    head = json.dumps({"decision": data["decision"], "fp": fp})
+    parts = [f"{MARKER}\n<!-- zeus-decision {head} -->\n**Zeus: {HEADINGS[data['decision']]}.** {clean(data['reason'])}"]
+    parts += [f"## {name}\n{clean(data[key])}" for name, key in (
+        ("For Hefaistos", "guidance"), ("To decide", "question"), ("Where", "where"), ("What to check", "check"),
+    ) if str(data.get(key) or "").strip()]
+    return "\n\n".join(parts + [footer])
+
+
+def apply(github, number, folder, now):
+    """Post the decision and, when every limit allows it, start the repair."""
+    with open(os.path.join(folder, "judged.json")) as handle:
+        judged = json.load(handle)
+    pr = github.pull(number)
+    night = Night(github, now)
+    if judged["pr"] != number or not_ours(pr, night.version):
+        sys.exit(f"#{number} is not the PR that was judged, or it is no longer his")
+    state = state_of(github, pr)
+    trial = bool(os.environ.get("PR", "").strip())
+    if state["fp"] != judged["fp"] or (state["last"].get("fp") == state["fp"] and not trial):
+        return [f"#{number} s-a schimbat între timp sau e deja judecat: nu scriu nimic, îl reiau la rularea următoare."]
+    data = read_decision(folder, phase_of(github.files(number), state["issue"]))
+    start = False
+    if data["decision"] == "repair" and repairs_done(state["comments"]) >= MAX_REPAIRS:
+        data.update(decision="ask", question=f"Hefaistos already tried {MAX_REPAIRS} times. Repair it by hand, or tell "
+                                             "him what to do differently and start it yourself.")
+    footer = "---\n*Zeus, the coordinator of the agents. "
+    if data["decision"] == "repair":
+        blocked = "probă cerută de un om" if trial else cannot_start(state, night)
+        proposal = trial or night.proposes_only()
+        start = not blocked
+        if start:
+            footer += "The repair starts now; a person reads the fix and merges it.*"
+        elif proposal:
+            footer += f"A proposal: if you agree, set the label `{LABEL}` and Hefaistos starts.*"
+        else:
+            footer += f"The repair starts by itself when the night allows it; the label `{LABEL}` starts it now.*"
+    elif data["decision"] == "ask":
+        footer += "Answer in a comment here; he looks again the next night.*"
+    else:
+        footer += "The merge is a person's.*"
+    token = os.environ["DISPATCH_TOKEN"]
+    github.comment(number, body_of(data, state["fp"], footer), token)
+    lines = [f"#{number}: **{data['decision']}**. {clean(data['reason'])}"]
+    if start:
+        begin(github, night, number, token)
+        lines.append("Am pornit reparația.")
+    elif data["decision"] == "repair":
+        lines.append(f"Nu am pornit reparația: {blocked}.")
+    return lines
+
+
+def begin(github, night, number, token):
+    github.dispatch_repair(night.workflow, os.environ.get("REF", night.version), number, token)
+    zq.wait_listed(github, night.workflow, int(os.environ.get("DISPATCH_WAIT", "60")))
+
+
+def start(github, number, now):
+    """A repair decided earlier; every limit is checked again."""
+    night = Night(github, now)
+    pr = github.pull(number)
+    state = state_of(github, pr)
+    if not_ours(pr, night.version) or state["last"].get("decision") != "repair" or state["last"].get("fp") != state["fp"]:
+        return [f"#{number} s-a schimbat între timp: nu pornesc nimic."]
+    blocked = cannot_start(state, night)
+    if blocked:
+        return [f"#{number}: nu pornesc, {blocked}."]
+    begin(github, night, number, os.environ["DISPATCH_TOKEN"])
+    return [f"Am pornit reparația hotărâtă pe #{number}."]
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    github = GitHub(os.environ["REPO"], os.environ["GITHUB_TOKEN"])
+    now = datetime.datetime.fromisoformat(os.environ["NOW"]) if os.environ.get("NOW") else datetime.datetime.now(datetime.timezone.utc)
+    if argv[0] == "context":
+        return context(github, int(os.environ["PLANNED_PR"]), argv[1])
+    if argv[0] == "plan":
+        action, number, lines = plan(github, now)
+        zq.write("GITHUB_OUTPUT", f"action={action}\npr={number}\n")
+    elif argv[0] == "start":
+        lines = start(github, int(os.environ["PLANNED_PR"]), now)
+    elif argv[0] == "apply":
+        lines = apply(github, int(os.environ["PLANNED_PR"]), argv[1], now)
+    else:
+        sys.exit(f"unknown command {argv[0]}")
+    text = "\n".join(["## Zeus: reparațiile lui Hefaistos", ""] + [f"- {line}" for line in lines]) + "\n"
+    print(text)
+    zq.write("GITHUB_STEP_SUMMARY", text)
+
+
+if __name__ == "__main__":
+    main()

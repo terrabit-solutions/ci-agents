@@ -25,7 +25,7 @@ import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from check_repair import path_problem  # noqa: E402
-from publish import ASSISTED_BY, FOOTER, MARKER, NUMBER, REPO, VERSION, add_labels, api, bullets, create_tree, details  # noqa: E402
+from publish import ASSISTED_BY, FOOTER, MARKER, NUMBER, REPO, TECHNICAL, VERSION, add_labels, api, bullets, create_tree, details  # noqa: E402
 
 PR = int(os.environ["PR"])
 HEAD = os.environ["HEAD"]
@@ -71,7 +71,7 @@ def main():
     # First, so a failure below does not leave the label behind.
     api("DELETE", f"repos/{REPO}/issues/{PR}/labels/{LABEL}", allow=(404,))
     if not os.path.isfile(path):
-        comment("Hefaistos could not finish the repair (technical failure of the job, not a verdict "
+        comment(f"{TECHNICAL}\nHefaistos could not finish the repair (technical failure of the job, not a verdict "
                 f"on the bug). Nothing was pushed. See the run; set `{LABEL}` to try again.")
         return
     with open(path) as handle:

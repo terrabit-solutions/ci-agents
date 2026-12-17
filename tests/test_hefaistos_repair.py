@@ -210,10 +210,10 @@ class TestCreateTree(unittest.TestCase):
 
 class TestGate(unittest.TestCase):
     def run_gate(self, event, files=("mod/tests/test_repro_7.py", "mod/tests/__init__.py"), others=(),
-                 permission="write", merge=201, author="hefaistos-terrabit[bot]"):
+                 permission="write", merge=201, author="hefaistos-terrabit[bot]", labels=()):
         gate = load("gate")
         outputs = {}
-        pr = {"number": 8, "state": "open", "user": {"login": author}, "base": {"ref": "19.0"},
+        pr = {"number": 8, "state": "open", "user": {"login": author}, "labels": [{"name": n} for n in labels], "base": {"ref": "19.0"},
               "head": {"ref": "19.0-repro-7", "repo": {"full_name": "o/r"}}}
 
         def api(path, allow_404=False):
@@ -258,6 +258,14 @@ class TestGate(unittest.TestCase):
 
     def test_dispatch_goes_ahead_with_other_prs(self):
         self.assertEqual(self.run_gate({"inputs": {"pr": "8"}}, others=(9,))[0]["run"], "true")
+
+    def test_zeus_may_start_it_but_not_before_pacioli(self):
+        zeus = {"inputs": {"pr": "8"}, "sender": {"login": "github-actions[bot]"}}
+        with mock.patch.dict(os.environ, {"TRUSTED_DISPATCHERS": "github-actions[bot]"}):
+            self.assertEqual(self.run_gate(zeus, permission="none")[0]["run"], "true")
+            self.assertEqual(self.run_gate(zeus, labels=("needs-pacioli",))[0]["run"], "false")
+            # the label event is a person's
+            self.assertEqual(self.run_gate({**self.LABEL, "sender": zeus["sender"]}, permission="none")[0]["run"], "false")
 
     def test_conflict_and_refused_merge_stop_it(self):
         for status in (409, 403):

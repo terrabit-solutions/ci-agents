@@ -18,7 +18,8 @@ A run starts on:
     write access, or by one of TRUSTED_DISPATCHERS (Zeus's queue, with the suite's token).
 A repair (second stage: the fix, on the reproduction's own PR) starts on:
   - a pull request labeled "repara", by someone with write access;
-  - workflow_dispatch with the input "pr". Started like this it also goes ahead when another
+  - workflow_dispatch with the input "pr", by someone with write access or by one of
+    TRUSTED_DISPATCHERS (Zeus, zeus/repair.py; not while the PR needs Pacioli). Started like this it also goes ahead when another
     open PR already refers to the issue, which stops the label.
 Only on an open PR of Hefaistos that still holds nothing but the test. The branch is first
 brought up to date with the version branch, so what is tested is what gets published.
@@ -131,7 +132,9 @@ def repair(event, wanted=None):
         wanted = event["pull_request"]["number"]
     elif not str(wanted).isdigit():
         stop(f"input pr {wanted!r} is not a pull request number")
-    if not has_write(sender):
+    by_zeus = not event.get("pull_request") and sender in {
+        b.strip() for b in os.environ.get("TRUSTED_DISPATCHERS", "").split(",") if b.strip()}
+    if not by_zeus and not has_write(sender):
         stop(f"{sender} has no write access")
     pr = api(f"repos/{REPO}/pulls/{wanted}", allow_404=True)
     if not pr:
@@ -146,6 +149,8 @@ def repair(event, wanted=None):
              "Hefaistos repairs only on his own reproduction PRs (`<version>-repro-<issue>`).")
     if pr["state"] != "open":
         stop("the pull request is closed")
+    if by_zeus and "needs-pacioli" in {label["name"] for label in pr.get("labels", [])}:
+        stop("needs-pacioli: only a person starts this repair")
     version, number = match.group(1), int(match.group(2))
     if version not in [v.strip() for v in os.environ.get("VERSIONS", "19.0,18.0").split(",")]:
         stop(f"{version} is not a supported version")
