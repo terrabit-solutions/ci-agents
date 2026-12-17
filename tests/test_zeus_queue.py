@@ -66,7 +66,7 @@ class TestChoice(unittest.TestCase):
             issue(3, "[a] no bug", ("19.0", "P1")),
             issue(4, "[a] other version", ("bug", "18.0", "P1")),
             issue(5, "[a] excluded", ("bug", "19.0", "P1", "no-repro")),
-            issue(6, "deltatech_x: no brackets", ("bug", "19.0", "P1")),
+            issue(6, "the report of deltatech_x is wrong", ("bug", "19.0", "P1")),
             issue(7, "[a] tried", ("bug", "19.0", "P1")),
             issue(8, "[gone] missing module", ("bug", "19.0", "P1")),
             issue(9, "[a] good", ("bug", "19.0", "P3")),
@@ -87,7 +87,6 @@ class TestChoice(unittest.TestCase):
         self.assertEqual(queue.module_of("[deltatech_saga] x"), "deltatech_saga")
         self.assertEqual(queue.module_of("  TEST: [deltatech_saga] x"), "deltatech_saga")
         self.assertIsNone(queue.module_of("[Deltatech] x"))
-        self.assertIsNone(queue.module_of("deltatech_saga: x"))
 
     def test_lookups_stop_at_the_limit(self):
         seen = []
@@ -98,6 +97,19 @@ class TestChoice(unittest.TestCase):
 
         queue.choose([issue(n, "[a] x") for n in range(1, 6)], "19.0", tried, lambda m: True, limit=2)
         self.assertEqual(seen, [1, 2])
+
+
+class TestTitle(unittest.TestCase):
+    def test_module_of(self):
+        gate = (ROOT / "hefaistos" / "gate.py").read_text()
+        for title, module in (
+            ("[sale_x] text", "sale_x"), ("TEST [sale_x] text", "sale_x"), ("[19.0] sale_x: text", "sale_x"),
+            ("sale_x: text", "sale_x"), ("[19.0] [sale_x] text", "sale_x"), ("Error: text", None), ("[19.0] text", None),
+            ("[19.0] sale_x / sale_y: text", None), ("note: text", None),
+        ):
+            self.assertEqual(queue.module_of(title), module, title)
+        # the gate reads the title with the same expression
+        self.assertIn(queue.TITLE.pattern, gate)
 
 
 class TestTried(unittest.TestCase):
