@@ -141,6 +141,7 @@ class TestPublish(unittest.TestCase):
             return {"object": {"sha": head}, "tree": {"sha": "t"}, "sha": "new"}
 
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(module, "api", api), \
+                mock.patch.object(module, "create_tree", return_value="t"), \
                 mock.patch.object(module, "add_labels") as labels, \
                 mock.patch.object(sys, "argv", ["publish_repair.py", tmp]):
             if result:
@@ -196,6 +197,15 @@ class TestPublish(unittest.TestCase):
             calls, _labels = self.publish(result)
             self.assertEqual([c[0] for c in calls], ["DELETE", "POST"])
             self.assertEqual(calls[1][1], "repos/o/r/issues/8/comments")
+
+
+class TestCreateTree(unittest.TestCase):
+    def test_a_blob_not_seen_yet_is_asked_again(self):
+        publish = load("publish")
+        with mock.patch.object(publish, "api", side_effect=[None, None, {"sha": "t"}]) as api, \
+                mock.patch.object(publish.time, "sleep"):
+            self.assertEqual(publish.create_tree("b", []), "t")
+        self.assertEqual(api.call_count, 3)
 
 
 class TestGate(unittest.TestCase):
