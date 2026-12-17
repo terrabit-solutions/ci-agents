@@ -58,6 +58,10 @@ class TestParsing(unittest.TestCase):
         self.assertEqual(info[102]["notes"], set())
         self.assertEqual(info[104]["created"], datetime.datetime(2026, 12, 14, 10, 0, tzinfo=UTC))
 
+    def test_iris_signs_the_analysis_note(self):
+        info = check.digests(DIGEST.replace("[TIBI:ANALIZA]", "[IRIS:ANALIZA]"))
+        self.assertEqual(info[101]["notes"], {"ANALIZA"})
+
     def test_working_days(self):
         friday = datetime.date(2026, 12, 11)
         self.assertEqual(check.working_days(friday, MONDAY), 1)

@@ -8,7 +8,7 @@ Three checks, once a day after Tibi's last run:
 
 1. New tickets. Every New ticket of the helpdesk work list created on or after START and
    older than two scheduled "noi" runs is one of:
-     analysed  - a [TIBI:ANALIZA] note in its chatter;
+     analysed  - an [IRIS:ANALIZA] note in its chatter ([TIBI:ANALIZA] on older tickets);
      skipped   - in Tibi's seen.txt without a note (opened by the team, taken by a consultant);
      missed    - neither: the alarm.
    At the "simulare" level Tibi writes no notes: seen.txt alone counts.
@@ -43,7 +43,7 @@ RO = ZoneInfo("Europe/Bucharest")
 UTC = datetime.timezone.utc
 MARKER = "<!-- zeus-tibi -->"
 ISSUE_TITLE = "Zeus: verificarea lui Tibi"
-NOTE = re.compile(r"\[TIBI:([A-Z]+)\]")
+NOTE = re.compile(r"\[(?:TIBI|IRIS):([A-Z]+)\]")
 FAILED = ("failure", "cancelled", "timed_out", "startup_failure", "action_required")
 # A slot's run starts within this many minutes of the cron line (the dispatch is immediate).
 SLOT_WINDOW = 20
