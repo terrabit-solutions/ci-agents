@@ -3,6 +3,7 @@
 
     python3 -I zeus/sites.py <folder> <repository>     # writes <folder>/sites.json
     python3 -I zeus/sites.py --missing <folder>        # what decision.json left out; 1 when it did
+    python3 -I zeus/sites.py --pair <folder> <first>   # the two judgements as first.json, second.json
 
 Zeus judges whether a path still reaches the bug; this only makes sure that he saw them all. On
 bitshop#4435 he stopped at the first path he found, twice, with the second one in the same suite.
@@ -203,8 +204,25 @@ def read(path, default):
         return default
 
 
+def pair(folder, first):
+    """first.json and second.json for the comparison; "compare=false" when there is no second one."""
+    path = os.path.join(folder, "decision.json")
+    second = read(path, None)
+    if os.path.exists(path):
+        os.remove(path)  # the comparison writes the final one
+    if not isinstance(second, dict):
+        return "compare=false"
+    for name, data in (("first", read(first, {})), ("second", second)):
+        with open(os.path.join(folder, f"{name}.json"), "w") as handle:
+            json.dump(data, handle, ensure_ascii=False, indent=1)
+    return "compare=true"
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv[0] == "--pair":
+        print(pair(argv[1], argv[2]))
+        return 0
     if argv[0] == "--missing":
         folder = argv[1]
         decision = read(os.path.join(folder, "decision.json"), None)
