@@ -99,7 +99,7 @@ class Fake:
 
 
 def env(**values):
-    return mock.patch.dict(os.environ, {"VERSION": "19.0", "DISPATCH_TOKEN": "t", "DISPATCH_WAIT": "0", "PR": "",
+    return mock.patch.dict(os.environ, {"VERSION": "19.0", "DISPATCH_TOKEN": "t", "DISPATCH_WAIT": "0", "PR": "", "ISSUE": "",
                                         "GITHUB_WORKFLOW_REF": "o/r/.github/workflows/zeus.yml@refs/heads/19.0", **values})
 
 

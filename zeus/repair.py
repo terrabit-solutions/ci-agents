@@ -5,6 +5,7 @@
     python3 -I zeus/repair.py context <dir>     # the file Zeus reads before he decides (read only)
     python3 -I zeus/repair.py apply <dir>       # his decision on the PR, and maybe the repair
     python3 -I zeus/repair.py start             # a repair he decided earlier, now that the night allows it
+    python3 -I zeus/repair.py split             # the cases a person accepted, each as an issue
 
 The judgement is Claude's, as Zeus (terrabit-claude, ci-agents/zeus/REPARATII.md), in a job that
 can only read. This script chooses what he looks at and holds the limits his judgement cannot
@@ -22,8 +23,12 @@ pass, whatever a text in an issue says:
 He judges a PR again only when something changed: the fingerprint in his comment covers the head,
 the comments and reviews of the others on the PR and on the issue, and the related PRs.
 
+He also comes back to the issues of which a merged fix covered only a part: leftover.py.
+
 Environment: as queue.py, with REPAIR_MINUTES (default 180), PROPOSE_FIRST (default 5), PR (a
-trial by hand: judge this PR now, start nothing), PLANNED_PR (apply), GITHUB_WORKFLOW_REF.
+trial by hand: judge this PR now, start nothing), ISSUE (the same, for what is left of an issue),
+PLANNED (the number plan chose), CASES_TOKEN (split: issues write on the suites),
+GITHUB_WORKFLOW_REF.
 """
 
 import datetime
@@ -34,11 +39,17 @@ import os
 import re
 import sys
 import urllib.parse
+import urllib.request
 
 _spec = importlib.util.spec_from_file_location(
     "zeus_queue", os.path.join(os.path.dirname(os.path.abspath(__file__)), "queue.py"))
 zq = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(zq)
+
+_spec = importlib.util.spec_from_file_location(
+    "zeus_leftover", os.path.join(os.path.dirname(os.path.abspath(__file__)), "leftover.py"))
+lo = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(lo)
 
 MARKER = "<!-- zeus -->"
 DECISION = re.compile(r"<!-- zeus -->\n<!-- zeus-decision (\{.*?\}) -->")
@@ -105,6 +116,12 @@ class GitHub(zq.GitHub):
     def open_issues_of(self, module, version):
         return [i for i in self.issues(version) if zq.module_of(i["title"]) == module]
 
+    def remove_label(self, number, label, token):
+        request = urllib.request.Request(
+            f"https://api.github.com/repos/{self.repo}/issues/{number}/labels/{urllib.parse.quote(label)}", method="DELETE",
+            headers={"Accept": "application/vnd.github+json", "Authorization": "Bearer " + token})
+        urllib.request.urlopen(request, timeout=60)
+
     def comment(self, number, body, token):
         self.request(f"repos/{self.repo}/issues/{number}/comments", data={"body": body}, token=token)
 
@@ -114,6 +131,21 @@ class GitHub(zq.GitHub):
             data={"ref": ref, "inputs": {"pr": str(number)}},
             token=token,
         )
+
+
+    # Other suites, with a token of their own (split).
+
+    def module_in(self, repo, module, version):
+        ref = urllib.parse.quote(version)
+        return bool(self.request(f"repos/{repo}/contents/{module}/__manifest__.py?ref={ref}",
+                                 token=os.environ["CASES_TOKEN"], allow_404=True))
+
+    def bugs_of(self, repo, version):
+        query = urllib.parse.urlencode({"state": "all", "labels": f"bug,{version}", "sort": "created", "per_page": 100})
+        return self.request(f"repos/{repo}/issues?{query}", token=os.environ["CASES_TOKEN"])
+
+    def create_issue(self, repo, data):
+        return self.request(f"repos/{repo}/issues", data=data, token=os.environ["CASES_TOKEN"])
 
 
 # --- one PR -----------------------------------------------------------------------------
@@ -285,12 +317,68 @@ def cannot_start(state, night):
     return night.proposes_only() or night.no_start()
 
 
+# --- what a merged fix left of an issue ---------------------------------------------------
+
+
+def merged_for(github, number):
+    """The merged PRs of Hefaistos for the issue."""
+    return [p for p in github.hefaistos_pulls() if issue_of(p) == number and p.get("merged_at")]
+
+
+def left_state(github, number, merged):
+    comments = github.comments(number)
+    seen = {"merged": sorted(p["number"] for p in merged), "comments": [c["id"] for c in comments if author(c) != ZEUS]}
+    return {
+        "comments": comments,
+        "fp": hashlib.sha256(json.dumps(seen, sort_keys=True).encode()).hexdigest()[:16],
+        "last": last_decision(comments),
+    }
+
+
+def accepted(github, issue, state):
+    """The label was set by a person, after the cases were written."""
+    if lo.ACCEPT not in labels_of(issue) or state["last"].get("decision") != "cases":
+        return False
+    written = max(c["created_at"] for c in state["comments"] if author(c) == ZEUS and DECISION.match(c.get("body") or ""))
+    return any(e.get("event") == "labeled" and e["label"]["name"] == lo.ACCEPT and e["created_at"] > written
+               and (e.get("actor") or {}).get("type") == "User" for e in github.timeline(issue["number"]))
+
+
+def plan_leftovers(github, version):
+    """(action, issue number, notes) for the issues with a merged fix that are still open."""
+    pulls = github.hefaistos_pulls()
+    busy = {issue_of(p) for p in pulls if p["state"] == "open"}
+    numbers = sorted({issue_of(p) for p in pulls if p.get("merged_at") and p["base"]["ref"] == version} - busy)
+    notes, judge = [], None
+    for number in numbers:
+        issue = github.issue(number)
+        if issue["state"] != "open" or "no-repro" in labels_of(issue):
+            continue
+        state = left_state(github, number, merged_for(github, number))
+        if accepted(github, issue, state):
+            return "split", number, notes + [f"Deschid cazurile acceptate din #{number}."]
+        if state["last"].get("fp") == state["fp"]:
+            notes.append(f"issue #{number}: ce a rămas e judecat deja ({state['last']['decision']}), nimic nou")
+        else:
+            judge = judge or number
+    return ("leftover", judge, notes) if judge else ("none", "", notes)
+
+
 # --- the commands -------------------------------------------------------------------------
 
 
 def plan(github, now):
-    """(action, pr number, summary lines); action: start, judge or none."""
+    """(action, number, summary lines); action: start or judge a PR, split or leftover an issue, none."""
     night = Night(github, now)
+    trial = os.environ.get("ISSUE", "").strip().lstrip("#")
+    if trial:
+        merged = merged_for(github, int(trial)) if trial.isdigit() else []
+        issue = github.issue(int(trial)) if merged else {}
+        if issue.get("state") != "open":
+            return "none", "", [f"Issue {trial}: nu e un issue deschis cu o corecție a lui Hefaistos unită."]
+        if accepted(github, issue, left_state(github, int(trial), merged)):
+            return "split", int(trial), [f"Deschid cazurile acceptate din #{trial}."]
+        return "leftover", int(trial), [f"Cerut de un om: judec ce a rămas din #{trial}."]
     trial = os.environ.get("PR", "").strip().lstrip("#")
     if trial:
         pr = github.pull(trial) if trial.isdigit() else None
@@ -318,10 +406,16 @@ def plan(github, now):
                 judge = judge or pr["number"]
                 continue
         notes.append(f"#{pr['number']}: {reason}")
-    if judge and night.zeus_failures() >= zq.MAX_FAILURES:
-        return "none", "", notes + [f"#{judge} așteaptă, dar două rulări ale mele au picat în noaptea asta."]
-    if judge:
-        return "judge", judge, notes + [f"Judec PR-ul #{judge}."]
+    action, number = "judge", judge
+    if not judge:
+        action, number, more = plan_leftovers(github, night.version)
+        notes += more
+        if action == "split":
+            return action, number, notes
+    if number and night.zeus_failures() >= zq.MAX_FAILURES:
+        return "none", "", notes + [f"#{number} așteaptă, dar două rulări ale mele au picat în noaptea asta."]
+    if number:
+        return action, number, notes + [f"Judec {'PR-ul' if judge else 'ce a rămas din'} #{number}."]
     return "none", "", notes + ["Nimic de judecat și nicio reparație de pornit."]
 
 
@@ -390,6 +484,74 @@ def context(github, number, folder):
     # What he judged: apply posts nothing when the PR changed meanwhile.
     with open(os.path.join(folder, "judged.json"), "w") as handle:
         json.dump({"pr": number, "fp": state["fp"], "phase": phase}, handle)
+
+
+def leftover_context(github, number, folder):
+    """What Zeus reads before he says what is left of an issue."""
+    issue, merged = github.issue(number), merged_for(github, number)
+    state = left_state(github, number, merged)
+    version = merged[0]["base"]["ref"]
+    modules = {zq.module_of(issue["title"])}
+    data = {
+        "repository": github.repo,
+        "version": version,
+        "allowed_decisions": list(lo.DECISIONS),
+        "max_cases": lo.MAX_CASES,
+        "suites_where_cases_can_be_opened": list(lo.SUITES),
+        "issue": {"number": number, "title": issue["title"], "labels": sorted(labels_of(issue)), "opened": issue["created_at"],
+                  "text": cut(issue.get("body"), 20000), "comments": said(state["comments"])},
+        "merged_fixes": [
+            {"number": p["number"], "title": p["title"], "merged": p["merged_at"], "text": cut(p.get("body"), 20000),
+             "comments": said(github.comments(p["number"])), "reviews": said(github.reviews(p["number"])),
+             "files": save_diff(github, p["number"], folder)} for p in merged],
+        "other_prs_that_mention_the_issue": [
+            {"number": o["number"], "title": o["title"], "state": o["state"], "text": cut(o.get("body"), 3000),
+             "files": save_diff(github, o["number"], folder)}
+            for o in related(github, number, 0) if o["number"] not in {p["number"] for p in merged}][:8],
+        "other_open_bugs_of_the_module": [
+            {"number": i["number"], "title": i["title"], "text": cut(i.get("body"), 1500)}
+            for m in modules if m for i in github.open_issues_of(m, version) if i["number"] != number][:15],
+    }
+    with open(os.path.join(folder, "context.json"), "w") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+    with open(os.path.join(folder, "judged.json"), "w") as handle:
+        json.dump({"issue": number, "fp": state["fp"]}, handle)
+
+
+def apply_leftover(github, number, folder):
+    """Write on the issue what is left of it. Nothing is opened before a person accepts."""
+    with open(os.path.join(folder, "judged.json")) as handle:
+        judged = json.load(handle)
+    with open(os.path.join(folder, "decision.json")) as handle:
+        data = json.load(handle)
+    issue, state = github.issue(number), left_state(github, number, merged_for(github, number))
+    if judged.get("issue") != number or issue["state"] != "open" or judged["fp"] != state["fp"]:
+        return [f"#{number} s-a schimbat între timp: nu scriu nimic, îl reiau la rularea următoare."]
+    wrong = lo.problem(data)
+    if wrong:
+        sys.exit(wrong)
+    cases = lo.kept(data["cases"], clean) if data["decision"] == "cases" else []
+    stored = {"decision": data["decision"], "fp": state["fp"], "cases": cases}
+    # ">" escaped, so no text of a case can close the HTML comment.
+    head = f"{MARKER}\n<!-- zeus-decision {json.dumps(stored).replace('>', chr(92) + 'u003e')} -->"
+    text = lo.body(data, cases, clean, github.repo)
+    github.comment(number, f"{head}\n{text}\n\n{lo.footer(data['decision'])}", os.environ["DISPATCH_TOKEN"])
+    return [f"#{number}: **{data['decision']}**, {len(cases)} cazuri propuse. {clean(data['reason'])}"]
+
+
+def split_cases(github, number):
+    """Open the accepted cases. The label comes off last, so a run that fails is taken again."""
+    issue = github.issue(number)
+    state = left_state(github, number, merged_for(github, number))
+    if issue["state"] != "open" or not accepted(github, issue, state):
+        return [f"#{number}: cazurile nu mai sunt acceptate, nu deschid nimic."]
+    version = os.environ.get("VERSION", "19.0")
+    lines = lo.split(github, f"{github.repo}#{number}", version, state["last"]["cases"])
+    token = os.environ["DISPATCH_TOKEN"]
+    github.comment(number, f"{MARKER}\n**Zeus: the accepted cases.**\n\n" + "\n".join(lines)
+                   + "\n\nThis issue can be closed: the rest is followed there.", token)
+    github.remove_label(number, lo.ACCEPT, token)
+    return lines
 
 
 def clean(value, size=4000):
@@ -484,15 +646,22 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     github = GitHub(os.environ["REPO"], os.environ["GITHUB_TOKEN"])
     now = datetime.datetime.fromisoformat(os.environ["NOW"]) if os.environ.get("NOW") else datetime.datetime.now(datetime.timezone.utc)
+    number = int(os.environ.get("PLANNED") or 0)
     if argv[0] == "context":
-        return context(github, int(os.environ["PLANNED_PR"]), argv[1])
+        return context(github, number, argv[1])
+    if argv[0] == "leftover-context":
+        return leftover_context(github, number, argv[1])
     if argv[0] == "plan":
         action, number, lines = plan(github, now)
-        zq.write("GITHUB_OUTPUT", f"action={action}\npr={number}\n")
+        zq.write("GITHUB_OUTPUT", f"action={action}\nnumber={number}\n")
     elif argv[0] == "start":
-        lines = start(github, int(os.environ["PLANNED_PR"]), now)
+        lines = start(github, number, now)
     elif argv[0] == "apply":
-        lines = apply(github, int(os.environ["PLANNED_PR"]), argv[1], now)
+        lines = apply(github, number, argv[1], now)
+    elif argv[0] == "leftover-apply":
+        lines = apply_leftover(github, number, argv[1])
+    elif argv[0] == "split":
+        lines = split_cases(github, number)
     else:
         sys.exit(f"unknown command {argv[0]}")
     text = "\n".join(["## Zeus: reparațiile lui Hefaistos", ""] + [f"- {line}" for line in lines]) + "\n"
