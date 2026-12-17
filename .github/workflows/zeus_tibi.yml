@@ -1,7 +1,7 @@
 name: zeus-tibi
 
 # Zeus, the coordinator of the agents. Second task: check Tibi, once a working day after
-# its last run. zeus/tibi_check.py, no AI: the New tickets Tibi neither analysed ([TIBI:ANALIZA])
+# its last run. zeus/tibi_check.py, no AI: the New tickets Tibi neither analysed ([IRIS:ANALIZA])
 # nor skipped (seen.txt) after two scheduled runs, today's missing or failed runs of tibi.yml
 # against the VPS cron's slots, and what is left (stale tickets its review has not reached,
 # answers and follow-ups due). The report goes to the run summary and, when there is something
