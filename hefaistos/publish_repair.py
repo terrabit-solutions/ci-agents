@@ -78,7 +78,11 @@ def main():
         result = json.load(handle)
     report = result.get("report") or {}
     module, verdict = result["module"], result["verdict"]
-    summary = str(report.get("summary") or "").strip()
+    # The title gets its own "[FIX] module:", whatever prefix the summary came with.
+    summary = re.sub(rf"^(\[[^\]]*\]\s*)*({re.escape(module)}:\s*)?", "", str(report.get("summary") or "").strip())
+    # A fix of only a part of the issue must not close it at the merge.
+    remaining = str(report.get("remaining") or "").strip()
+    closes = f"Refs #{NUMBER}" if remaining else f"Fixes #{NUMBER}"
     diff = details("The change he tried, not pushed", result["diff"], "diff") if result.get("diff") else ""
     log = details("Last test run", result.get("log_excerpt", ""))
     tests = (f"- `TestRepro{NUMBER}`: {result.get('repro')}\n"
@@ -93,19 +97,20 @@ def main():
     elif verdict == "fixed":
         title = " ".join((summary or f"fix #{NUMBER}").split())[:120]
         message = (f"[FIX] {module}: {title}\n\n{report.get('change') or ''}\n\n"
-                   f"Fixes #{NUMBER}\n\nAssisted-by: {ASSISTED_BY}")
+                   f"{closes}\n\nAssisted-by: {ASSISTED_BY}")
         sha = push(result_dir, result, message)
         if not sha:
             comment("The repair passed the tests, but the branch changed meanwhile, so nothing was "
                     f"pushed. Set `{LABEL}` again to redo it on the new head.\n\n{diff}")
             return
         body = (
-            f"Fixes #{NUMBER}: the test that reproduces the bug, and the fix. Both written by "
+            f"{closes}: the test that reproduces the bug, and the fix. Both written by "
             f"Hefaistos, so **a person reads the fix before it is merged**.\n\n"
             f"## Cause\n{report.get('cause') or '(not reported)'}\n\n"
             f"## Change\n{report.get('change') or summary}\n\n"
             f"## What to check\n{report.get('risk') or '(not reported)'}\n\n"
-            f"## Tests\nRun by the workflow after the fix, on `{VERSION}` up to date:\n{tests}\n\n"
+            + (f"## Still open in #{NUMBER}\n{remaining}\n\n" if remaining else "")
+            + f"## Tests\nRun by the workflow after the fix, on `{VERSION}` up to date:\n{tests}\n\n"
             f"The modules that depend on `{module}` are tested at *Ready for review*.\n\n"
             f"Assisted-by: {ASSISTED_BY}"
         )
@@ -122,6 +127,9 @@ def main():
         parts = [f"{heading} Nothing was pushed."]
         if report.get("cause"):
             parts.append(f"## Cause\n{report['cause']}")
+        if result.get("claimed") == "fixed":
+            parts += [f"## {name}\n{report[key]}" for name, key in (("Change", "change"), ("What to check", "risk"))
+                      if report.get(key)]
         if report.get("decision"):
             parts.append(f"## To decide\n{report['decision']}")
         if result.get("problems"):

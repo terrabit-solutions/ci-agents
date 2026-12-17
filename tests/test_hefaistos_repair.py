@@ -165,6 +165,21 @@ class TestPublish(unittest.TestCase):
         self.assertNotIn("draft", patches[1][1])
         labels.assert_called_once_with(8, ["wip", "needs-pacioli"])
 
+    def test_partial_fix_does_not_close_the_issue(self):
+        report = {"summary": "[FIX] mod: Clear it", "remaining": "the import"}
+        calls, _labels = self.publish(self.result(report=report))
+        pr = [d for m, p, d in calls if m == "PATCH"][1]
+        self.assertEqual(pr["title"], "[19.0][FIX] mod: Clear it")
+        self.assertNotIn("Fixes #7", pr["body"])
+        self.assertIn("Refs #7", pr["body"])
+        self.assertIn("the import", pr["body"])
+
+    def test_blocked_fix_says_what_it_changed(self):
+        calls, _labels = self.publish(self.result(
+            verdict="not_fixed", claimed="fixed", problems=["p"], report={"change": "cleared", "risk": "look"}))
+        self.assertIn("cleared", calls[1][2]["body"])
+        self.assertIn("look", calls[1][2]["body"])
+
     def test_moved_branch_gets_only_a_comment(self):
         calls, _labels = self.publish(self.result(), head="other")
         self.assertFalse([c for c in calls if c[0] == "PATCH"])
