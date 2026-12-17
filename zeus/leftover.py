@@ -19,6 +19,7 @@ ACCEPT = "accepta"
 OWNER = "terrabit-solutions"
 SUITES = ("bitshop", "bitshop_ent", "bitshop_delivery", "bitshop_edi", "bitshop_marketplace", "bitshop_vendor", "l10n_ro_ent")
 MAX_CASES = 6
+MIN_PATHS = 3
 DECISIONS = ("cases", "ask", "done")
 HEADINGS = {
     "cases": "a part of this issue is still open",
@@ -34,6 +35,12 @@ def problem(data):
         return f"not a decision for what is left: {data.get('decision')!r}"
     if data["decision"] == "ask" and not str(data.get("question") or "").strip():
         return "ask without question"
+    if data["decision"] == "done":
+        # "Nothing is left" closes the matter: he has to show which paths he followed.
+        paths = [p for p in data.get("paths") or [] if isinstance(p, dict)
+                 and re.search(r"\.(py|xml|js):\d+", str(p.get("where") or "")) and str(p.get("why") or "").strip()]
+        if len(paths) < MIN_PATHS:
+            return f"done needs at least {MIN_PATHS} followed paths, each with file:line and why it is right"
     if data["decision"] != "cases":
         return None
     cases = data.get("cases")
@@ -77,6 +84,10 @@ def body(data, cases, clean, suite):
     if dismissed:
         parts.append("### Not a bug, or already covered\n" + "\n".join(
             f"- {clean(d['claim'], 500)}: {clean(d.get('why'), 700)}" for d in dismissed[:10]))
+    paths = [p for p in data.get("paths") or [] if isinstance(p, dict) and p.get("where")]
+    if paths:
+        parts.append("<details><summary>The paths he followed</summary>\n\n" + "\n".join(
+            f"- {clean(p['where'], 300)}: {clean(p.get('why'), 500)}" for p in paths[:25]) + "\n</details>")
     if str(data.get("question") or "").strip():
         parts.append(f"### To decide\n{clean(data['question'])}")
     return "\n\n".join(parts)

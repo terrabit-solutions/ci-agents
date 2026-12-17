@@ -89,6 +89,7 @@ jobs:
       mode: ${{ steps.gate.outputs.mode }}
       pr: ${{ steps.gate.outputs.pr }}
       head: ${{ steps.gate.outputs.head }}
+      zeus: ${{ steps.zeus.outputs.said }}
     steps:
       - name: Checkout the Hefaistos scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -122,6 +123,15 @@ jobs:
           TRUSTED_BOTS: ${{ inputs.trusted-bots }}
           TRUSTED_DISPATCHERS: ${{ inputs.trusted-dispatchers }}
         run: python3 -I .ci-agents/hefaistos/gate.py
+      # Zeus's last decision on the PR (zeus/repair.py), for Claude to read. Here, because the
+      # comments of a PR need a right the job that runs the suite's code does not have.
+      - name: Zeus's indications
+        if: steps.gate.outputs.run == 'true' && steps.gate.outputs.mode == 'repair'
+        id: zeus
+        env:
+          GITHUB_TOKEN: ${{ steps.repair.outputs.token }}
+          PR: ${{ steps.gate.outputs.pr }}
+        run: python3 -I .ci-agents/hefaistos/zeus_said.py
       # Only when someone expects a run (label "repro", daily limit reached, title or branch
       # not usable): the reason goes on the issue.
       - name: Hefaistos token, for the notice
@@ -311,7 +321,7 @@ jobs:
           # Read the issue fresh: a workflow_dispatch event does not carry it.
           ISSUE_TOKEN: ${{ github.token }}
           MODE: ${{ needs.gate.outputs.mode }}
-          PR: ${{ needs.gate.outputs.pr }}
+          ZEUS: ${{ needs.gate.outputs.zeus }}
         run: |
           set -e
           git config --global --add safe.directory "$PWD"
@@ -344,21 +354,9 @@ jobs:
               "version": os.environ["VERSION"],
           }, open(".hefaistos/issue.json", "w"), ensure_ascii=False, indent=2)
 
-          # A repair: Zeus's last decision on the PR (zeus/repair.py), with his indications.
-          said, page = [], 1
-          while os.environ.get("PR"):
-              request = urllib.request.Request(
-                  f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/issues/{os.environ['PR']}/comments?per_page=100&page={page}",
-                  headers={"Accept": "application/vnd.github+json", "Authorization": "Bearer " + os.environ["ISSUE_TOKEN"]},
-              )
-              comments = json.load(urllib.request.urlopen(request, timeout=60))
-              said += [c["body"] for c in comments
-                       if c["user"]["login"] == "github-actions[bot]" and c["body"].startswith("<!-- zeus -->")]
-              if len(comments) < 100:
-                  break
-              page += 1
-          if said:
-              open(".hefaistos/zeus.md", "w").write(said[-1])
+          # A repair: Zeus's last decision on the PR, read by the gate.
+          if os.environ.get("ZEUS"):
+              open(".hefaistos/zeus.md", "w").write(os.environ["ZEUS"])
           PY
           printf '.hefaistos/\n.ci-agents/\n' >> .git/info/exclude
           # Odoo's sources, read-only, for Claude to tell a bug of the module from one of Odoo.
