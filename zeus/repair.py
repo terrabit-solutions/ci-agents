@@ -51,6 +51,11 @@ _spec = importlib.util.spec_from_file_location(
 lo = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(lo)
 
+_spec = importlib.util.spec_from_file_location(
+    "zeus_sites", os.path.join(os.path.dirname(os.path.abspath(__file__)), "sites.py"))
+si = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(si)
+
 MARKER = "<!-- zeus -->"
 DECISION = re.compile(r"<!-- zeus -->\n<!-- zeus-decision (\{.*?\}) -->")
 ZEUS = "github-actions[bot]"  # comments with the suite's GITHUB_TOKEN
@@ -548,14 +553,15 @@ def apply_leftover(github, number, folder):
     issue, state = github.issue(number), left_state(github, number, merged_for(github, number))
     if judged.get("issue") != number or issue["state"] != "open" or judged["fp"] != state["fp"]:
         return [f"#{number} s-a schimbat între timp: nu scriu nimic, îl reiau la rularea următoare."]
-    wrong = lo.problem(data)
+    listed = si.read(os.path.join(folder, "sites.json"), {}).get("sites") or []
+    wrong = lo.problem(data) or "\n".join(si.missing(listed, data))
     if wrong:
         sys.exit(wrong)
     cases = lo.kept(data["cases"], clean) if data["decision"] == "cases" else []
     stored = {"decision": data["decision"], "fp": state["fp"], "cases": cases}
     # ">" escaped, so no text of a case can close the HTML comment.
     head = f"{MARKER}\n<!-- zeus-decision {json.dumps(stored).replace('>', chr(92) + 'u003e')} -->"
-    text = lo.body(data, cases, clean, github.repo)
+    text = lo.body(data, cases, clean, listed)
     github.comment(number, f"{head}\n{text}\n\n{lo.footer(data['decision'])}", os.environ["DISPATCH_TOKEN"])
     return [f"#{number}: **{data['decision']}**, {len(cases)} cazuri propuse. {clean(data['reason'])}"]
 
