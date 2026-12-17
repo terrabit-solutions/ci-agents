@@ -14,7 +14,7 @@ automatic reproductions (counted as gate.py does: issue events of today, UTC, wh
 reproduce job ran) not reached.
 
 A candidate is an open issue (not a PR) with "bug" and the version label, a title that
-begins with "[module]" (the regex of gate.py), the module present on the version branch,
+names the module first, "[module]" or "[19.0] module:" (the regex of gate.py), the module present on the version branch,
 no "no-repro" and not tried yet: no comment of Hefaistos with a verdict, and fewer than
 MAX_TECHNICAL technical failures. Order: P1, P2, P3, then no priority; at the same priority
 the oldest first.
@@ -56,7 +56,8 @@ MARKER = "<!-- hefaistos -->"
 TECHNICAL = "<!-- hefaistos-technical -->"  # publish.py: the job failed, no verdict
 MAX_TECHNICAL = 2
 MAX_FAILURES = 2  # in a row, tonight: Zeus stops until the next night
-TITLE = re.compile(r"\s*(?:TEST\b[\s:-]*)?\[([a-z0-9_]+)\]")
+# "[module] text", "[19.0] module: text", "module: text" (as gate.py).
+TITLE = re.compile(r"\s*(?:TEST\b[\s:-]*)?(?:\[\d+\.0\]\s*)?(?:\[([a-z0-9_]+)\]|([a-z0-9]+_[a-z0-9_]+):)")
 PRIORITIES = ("P1", "P2", "P3")
 ACTIVE = ("queued", "in_progress", "waiting", "requested", "pending")
 
@@ -66,7 +67,7 @@ ACTIVE = ("queued", "in_progress", "waiting", "requested", "pending")
 
 def module_of(title):
     match = TITLE.match(title or "")
-    return match.group(1) if match else None
+    return (match.group(1) or match.group(2)) if match else None
 
 
 def priority(labels):

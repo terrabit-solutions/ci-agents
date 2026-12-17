@@ -25,7 +25,7 @@ Only on an open PR of Hefaistos that still holds nothing but the test. The branc
 brought up to date with the version branch, so what is tested is what gets published.
 It also writes mode=repair, pr=<number>, head=<sha>; GITHUB_TOKEN is then the app's token.
 
-"no-repro" excludes the issue. The module comes from the title "[module] behaviour" and
+"no-repro" excludes the issue. The module comes from the title, "[module] behaviour" or "[19.0] module: behaviour", and
 must exist on the version branch, with the suite's .github/mentor/install.sh and
 private_repos.sh (the installation the job reuses).
 
@@ -281,14 +281,15 @@ def main():
         stop("no supported version label", notice)
 
     # "TEST" before the module marks a trial issue (the probe of a new rule).
-    match = re.match(r"\s*(?:TEST\b[\s:-]*)?\[([a-z0-9_]+)\]", issue["title"])
+    # "[module] text", "[19.0] module: text", "module: text" (as zeus/queue.py).
+    match = re.match(r"\s*(?:TEST\b[\s:-]*)?(?:\[\d+\.0\]\s*)?(?:\[([a-z0-9_]+)\]|([a-z0-9]+_[a-z0-9_]+):)", issue["title"])
     if not match:
         stop(
             "no [module] in the title",
             "Hefaistos did not start: the title must begin with `[module]` (as Tibi writes it), "
             "so it knows which module to test. Fix the title and set `repro`.",
         )
-    module = match.group(1)
+    module = match.group(1) or match.group(2)
     ref = urllib.parse.quote(version)
     if not api(f"repos/{REPO}/contents/{module}/__manifest__.py?ref={ref}", allow_404=True):
         stop(
