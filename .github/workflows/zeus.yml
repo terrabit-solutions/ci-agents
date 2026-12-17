@@ -3,12 +3,16 @@ name: zeus
 # Zeus, the coordinator of the agents. First task: Hefaistos's queue. New bug issues start
 # Hefaistos by themselves; the old ones never do. When a Hefaistos run ends and every 30
 # minutes of the night (the suite's caller; only inside `window`, so it does not compete
-# with Tibi and Argus for the Claude subscription and the runners, and at most `night-limit`
-# issues a night), zeus/queue.py looks whether Hefaistos is idle (no run of its workflow queued or
+# with Tibi and Argus for the Claude subscription and the runners), zeus/queue.py looks whether Hefaistos is idle (no run of its workflow queued or
 # in progress, the daily limit of automatic reproductions not reached) and, if so, starts it
 # on one issue through workflow_dispatch: open, "bug" + the version label, "[module]" in the
 # title, no "no-repro", never tried (no verdict from Hefaistos, at most one technical failure); P1, P2, P3, then
 # the oldest. One issue a run. No AI.
+#
+# How many a night: as many as fit, the last one starts `run-minutes` before the window closes.
+# It stops earlier after two reproductions in a row without a verdict, at `open-limit`
+# reproduction PRs open, or at `night-limit` (a safety net). The caller must grant
+# pull-requests: read, for the open PRs.
 #
 # Everything uses the caller's GITHUB_TOKEN: a workflow_dispatch is the one event that token
 # may start in its own repository. The run it starts has github-actions[bot] as its sender,
@@ -38,9 +42,17 @@ on:
         type: string
         default: "20-05"
       night-limit:
-        description: Most issues Zeus hands to Hefaistos in one night.
+        description: Safety net, the most issues Zeus hands to Hefaistos in one night; the time decides first.
         type: number
-        default: 3
+        default: 15
+      run-minutes:
+        description: The longest a reproduction may take (the timeout of Hefaistos's job); none starts later than this before the window closes.
+        type: number
+        default: 90
+      open-limit:
+        description: Zeus starts nothing while this many reproduction PRs are open.
+        type: number
+        default: 8
       dry-run:
         description: Only say what would be chosen (the summary), start nothing.
         type: boolean
@@ -59,6 +71,7 @@ jobs:
     permissions:
       contents: read
       issues: read
+      pull-requests: read
       actions: write
     steps:
       - name: Checkout the Zeus script
@@ -80,10 +93,12 @@ jobs:
           DAILY_LIMIT: ${{ inputs.daily-limit }}
           WINDOW: ${{ inputs.window }}
           NIGHT_LIMIT: ${{ inputs.night-limit }}
+          RUN_MINUTES: ${{ inputs.run-minutes }}
+          OPEN_LIMIT: ${{ inputs.open-limit }}
           DRY_RUN: ${{ inputs.dry-run }}
         run: |
           if [ "$DRY_RUN" = "true" ]; then
-            python3 -I .ci-agents/zeus/queue.py --dry-run --nights 3 --per-night 3 | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 -I .ci-agents/zeus/queue.py --dry-run --nights 2 --per-night "$NIGHT_LIMIT" | tee -a "$GITHUB_STEP_SUMMARY"
           else
             python3 -I .ci-agents/zeus/queue.py
           fi

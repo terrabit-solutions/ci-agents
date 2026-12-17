@@ -131,7 +131,9 @@ class TestWindow(unittest.TestCase):
 
 
 class FakeGitHub:
-    def __init__(self, issues=(), active=(), today=0, tried=(), runs=()):
+    def __init__(self, issues=(), active=(), today=0, tried=(), runs=(), comments=(), waiting=0):
+        self._comments = list(comments)
+        self._waiting = [{"number": 100 + n} for n in range(waiting)]
         self._runs = list(runs)
         self._issues = list(issues)
         self._active = list(active)
@@ -156,6 +158,12 @@ class FakeGitHub:
 
     def runs_since(self, workflow, since):
         return self._runs
+
+    def comments_since(self, since):
+        return self._comments
+
+    def open_reproductions(self, version):
+        return self._waiting
 
     def dispatch(self, workflow, ref, number, token):
         self.dispatched.append((workflow, ref, number, token))
@@ -212,17 +220,74 @@ class TestRun(unittest.TestCase):
         self.assertEqual(fake.dispatched, [])
         self.assertIn("afara ferestrei", summary.replace("ă", "a"))
 
+    def zeus_run(self, number, **extra):
+        return dict({"id": number, "event": "workflow_dispatch", "status": "completed",
+                     "triggering_actor": {"login": "github-actions[bot]"},
+                     "created_at": f"2026-12-14T19:{number:02d}:00Z"}, **extra)
+
+    def comment(self, run, number, technical=False):
+        return {"body": queue.MARKER + "\n" + (queue.TECHNICAL if technical else "Not reproduced")
+                + f"\n[run](https://github.com/o/r/actions/runs/{run})",
+                "issue_url": f"https://api.github.com/repos/o/r/issues/{number}",
+                "created_at": "2026-12-14T19:50:00Z"}
+
     def test_night_limit(self):
-        zeus = {"event": "workflow_dispatch", "triggering_actor": {"login": "github-actions[bot]"},
-                "created_at": "2026-12-14T19:00:00Z"}
-        person = dict(zeus, triggering_actor={"login": "dhongu"})
-        fake = FakeGitHub([issue(7, "[a] x")], runs=[zeus, zeus, person])
+        person = self.zeus_run(40, triggering_actor={"login": "dhongu"})
+        runs = [self.zeus_run(n) for n in range(10, 24)]
+        comments = [self.comment(n, 1000 + n) for n in range(10, 25)]
+        fake = FakeGitHub([issue(7, "[a] x")], runs=runs + [person], comments=comments)
         self.run_queue(fake)
         self.assertEqual(len(fake.dispatched), 1)
-        fake = FakeGitHub([issue(7, "[a] x")], runs=[zeus, zeus, zeus])
+        fake = FakeGitHub([issue(7, "[a] x")], runs=runs + [self.zeus_run(24)], comments=comments)
         summary, _ = self.run_queue(fake)
         self.assertEqual(fake.dispatched, [])
         self.assertIn("Plafonul nopții", summary)
+
+    def test_last_start(self):
+        # 03:30 in Romania is 01:30 UTC in winter
+        fake = FakeGitHub([issue(7, "[a] x")])
+        self.run_queue(fake, now="2026-12-15T01:30:00+00:00")
+        self.assertEqual(len(fake.dispatched), 1)
+        fake = FakeGitHub([issue(7, "[a] x")])
+        summary, _ = self.run_queue(fake, now="2026-12-15T01:31:00+00:00")
+        self.assertEqual(fake.dispatched, [])
+        self.assertIn("03:30", summary)
+
+    def test_two_failures_in_a_row_stop_the_night(self):
+        runs = [self.zeus_run(10), self.zeus_run(11), self.zeus_run(12)]
+        # 11 said so in a comment, 12 left nothing at all
+        fake = FakeGitHub([issue(7, "[a] x")], runs=runs,
+                          comments=[self.comment(10, 1), self.comment(11, 2, technical=True)])
+        summary, _ = self.run_queue(fake)
+        self.assertEqual(fake.dispatched, [])
+        self.assertIn("fără verdict", summary)
+
+    def test_a_verdict_resets_the_failures(self):
+        runs = [self.zeus_run(10), self.zeus_run(11), self.zeus_run(12)]
+        fake = FakeGitHub([issue(7, "[a] x")], runs=runs,
+                          comments=[self.comment(10, 1, technical=True), self.comment(11, 2),
+                                    self.comment(12, 3, technical=True)])
+        self.run_queue(fake)
+        self.assertEqual(len(fake.dispatched), 1)
+
+    def test_run_id_is_matched_whole(self):
+        self.assertEqual(queue.failures_in_a_row([self.zeus_run(12)], [self.comment(123, 1)]), 1)
+
+    def test_failed_tonight_waits_for_another_night(self):
+        fake = FakeGitHub([issue(7, "[a] x"), issue(8, "[a] y")], runs=[self.zeus_run(10)],
+                          comments=[self.comment(10, 7, technical=True)])
+        summary, _ = self.run_queue(fake)
+        self.assertEqual(fake.dispatched[0][2], 8)
+        self.assertIn("another night", summary)
+
+    def test_open_reproductions_stop(self):
+        fake = FakeGitHub([issue(7, "[a] x")], waiting=7)
+        self.run_queue(fake)
+        self.assertEqual(len(fake.dispatched), 1)
+        fake = FakeGitHub([issue(7, "[a] x")], waiting=8)
+        summary, _ = self.run_queue(fake)
+        self.assertEqual(fake.dispatched, [])
+        self.assertIn("8 PR-uri", summary)
 
     def test_dry_run_starts_nothing(self):
         fake = FakeGitHub([issue(n, f"[a] {n}") for n in range(1, 8)], active=[{"id": 1, "html_url": "u"}])
