@@ -21,13 +21,21 @@ the oldest first.
 
 Zeus runs when a Hefaistos run ends (workflow_run) and every 30 minutes of the night, so
 the next issue starts as soon as Hefaistos is free. Only inside WINDOW (Romanian time, e.g.
-"20-05": from 20:00 to 05:00), and at most NIGHT_LIMIT issues a night: the dispatches made
-by DISPATCHERS since the window opened.
+"20-05": from 20:00 to 05:00). The time decides how many issues a night gets: the last one
+starts RUN_MINUTES (the longest a reproduction may take) before the window closes. It stops
+earlier when:
+- the last MAX_FAILURES reproductions it started tonight left no verdict (the server or the
+  Claude subscription is down, the others would fail the same way);
+- OPEN_LIMIT reproduction PRs wait open, more than people get to read;
+- NIGHT_LIMIT is reached, a safety net: the dispatches made by DISPATCHERS since the window
+  opened.
+An issue whose reproduction failed technically tonight is left for another night.
 
-Environment: GITHUB_TOKEN (issues, contents, actions read on REPO), REPO (owner/name),
+Environment: GITHUB_TOKEN (issues, pull requests, contents, actions read on REPO), REPO (owner/name),
 DISPATCH_TOKEN (actions write; only without --dry-run; the caller's GITHUB_TOKEN may
 dispatch a workflow of its own repository), VERSION (default 19.0), WORKFLOW (default
-hefaistos.yml), DAILY_LIMIT (default 10), WINDOW (default 20-05), NIGHT_LIMIT (default 3),
+hefaistos.yml), DAILY_LIMIT (default 10), WINDOW (default 20-05), RUN_MINUTES (default 90), NIGHT_LIMIT
+(default 15), OPEN_LIMIT (default 8),
 DISPATCHERS (default github-actions[bot],hefaistos-terrabit[bot]), NOW (ISO time, tests),
 GITHUB_STEP_SUMMARY, GITHUB_OUTPUT.
 """
@@ -47,6 +55,7 @@ RO = ZoneInfo("Europe/Bucharest")
 MARKER = "<!-- hefaistos -->"
 TECHNICAL = "<!-- hefaistos-technical -->"  # publish.py: the job failed, no verdict
 MAX_TECHNICAL = 2
+MAX_FAILURES = 2  # in a row, tonight: Zeus stops until the next night
 TITLE = re.compile(r"\s*(?:TEST\b[\s:-]*)?\[([a-z0-9_]+)\]")
 PRIORITIES = ("P1", "P2", "P3")
 ACTIVE = ("queued", "in_progress", "waiting", "requested", "pending")
@@ -98,16 +107,19 @@ def was_tried(bodies):
     return len(ours) > len(technical) or len(technical) >= MAX_TECHNICAL
 
 
-def choose(issues, version, tried, module_exists, limit=1):
+def choose(issues, version, tried, module_exists, limit=1, failed=()):
     """The first `limit` candidates in order, with the reasons the others were left out.
 
     tried(issue) -> True when Hefaistos already tried it (was_tried);
     module_exists(module) -> True when the module is on the version branch.
-    Both are called only on issues that passed the cheap checks, in order, until `limit`.
+    failed: numbers of the issues that failed technically tonight.
+    Both functions are called only on issues that passed the cheap checks, in order, until `limit`.
     """
     chosen, skipped = [], []
     for issue in ordered(issues):
         reason = refusal(issue, version)
+        if not reason and issue["number"] in failed:
+            reason = "failed technically tonight, left for another night"
         if not reason and tried(issue):
             reason = "already tried by Hefaistos"
         if not reason and not module_exists(module_of(issue["title"])):
@@ -140,6 +152,41 @@ def window_start(now, window):
     return opened if start <= local.hour < end else None
 
 
+def window_end(opened, window):
+    """When the window that opened at `opened` closes."""
+    start, end = (int(h) for h in window.split("-"))
+    return (opened + datetime.timedelta(days=1 if start > end else 0)).replace(hour=end)
+
+
+def parse_time(text):
+    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def failures_in_a_row(runs, comments):
+    """How many of the latest finished runs left no verdict, counted back from the last one.
+
+    A verdict is a comment of Hefaistos that links the run and is not a technical failure.
+    """
+    verdicts = [c["body"] for c in comments if MARKER in (c.get("body") or "") and TECHNICAL not in c["body"]]
+    count = 0
+    for run in sorted(runs, key=lambda r: r["created_at"], reverse=True):
+        if run.get("status") != "completed":
+            continue
+        if any(re.search(rf"/actions/runs/{run['id']}\b", body) for body in verdicts):
+            break
+        count += 1
+    return count
+
+
+def failed_issues(comments, since):
+    """Numbers of the issues with a technical failure written since the time."""
+    return {
+        int(c["issue_url"].rsplit("/", 1)[-1])
+        for c in comments
+        if MARKER in (c.get("body") or "") and TECHNICAL in c["body"] and parse_time(c["created_at"]) >= since
+    }
+
+
 def dispatched_since(runs, since, dispatchers):
     """Runs started by Zeus (a workflow_dispatch by one of the dispatchers) since the time."""
     return [
@@ -147,7 +194,7 @@ def dispatched_since(runs, since, dispatchers):
         for r in runs
         if r.get("event") == "workflow_dispatch"
         and (r.get("triggering_actor") or r.get("actor") or {}).get("login") in dispatchers
-        and datetime.datetime.fromisoformat(r["created_at"].replace("Z", "+00:00")) >= since
+        and parse_time(r["created_at"]) >= since
     ]
 
 
@@ -214,6 +261,16 @@ class GitHub:
         query = urllib.parse.urlencode({"created": f">={since.astimezone(datetime.timezone.utc).isoformat()[:19]}Z"})
         return list(self.pages(f"repos/{self.repo}/actions/workflows/{workflow}/runs?{query}", key="workflow_runs"))
 
+    def comments_since(self, since):
+        """The comments of all issues and PRs of the repository changed since the time."""
+        query = urllib.parse.urlencode({"since": f"{since.astimezone(datetime.timezone.utc).isoformat()[:19]}Z"})
+        return list(self.pages(f"repos/{self.repo}/issues/comments?{query}"))
+
+    def open_reproductions(self, version):
+        """The open reproduction PRs: the branch is <version>-repro-<issue>."""
+        branch = re.compile(rf"{re.escape(version)}-repro-\d+")
+        return [p for p in self.pages(f"repos/{self.repo}/pulls?state=open") if branch.fullmatch(p["head"]["ref"])]
+
     def runs_today(self, workflow):
         """As gate.py: today's (UTC) issue-event runs whose reproduce job ran."""
         today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
@@ -260,7 +317,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--dry-run", action="store_true", help="start nothing, say what would be chosen")
     parser.add_argument("--nights", type=int, default=1, help="dry run: how many nights to simulate")
-    parser.add_argument("--per-night", type=int, default=3, help="dry run: issues per night")
+    parser.add_argument("--per-night", type=int, default=15, help="dry run: issues per night")
     args = parser.parse_args(argv)
 
     repo = os.environ["REPO"]
@@ -296,7 +353,14 @@ def main(argv=None):
     if opened is None:
         summary.append(f"În afara ferestrei de noapte ({window}, ora României). Nu pornesc nimic.")
         return finish(summary, number="")
-    night_limit = int(os.environ.get("NIGHT_LIMIT", "3"))
+    last_start = window_end(opened, window) - datetime.timedelta(minutes=int(os.environ.get("RUN_MINUTES", "90")))
+    if now > last_start:
+        summary.append(
+            f"Prea târziu pentru încă o reproducere: ultima pornește cel târziu la {last_start.strftime('%H:%M')}, "
+            "ca să se termine până la închiderea ferestrei. Nu pornesc nimic."
+        )
+        return finish(summary, number="")
+    night_limit = int(os.environ.get("NIGHT_LIMIT", "15"))
     dispatchers = {d.strip() for d in os.environ.get("DISPATCHERS", "github-actions[bot],hefaistos-terrabit[bot]").split(",") if d.strip()}
     tonight = dispatched_since(github.runs_since(workflow, opened), opened, dispatchers)
     if len(tonight) >= night_limit:
@@ -316,7 +380,27 @@ def main(argv=None):
         summary.append(f"Plafonul zilnic e atins: {done} din {limit} reproduceri automate azi (UTC). Nu pornesc nimic.")
         return finish(summary, number="")
 
-    chosen, skipped = choose(github.issues(version), version, github.tried, module_exists, limit=1)
+    comments = github.comments_since(opened)
+    failures = failures_in_a_row(tonight, comments)
+    if failures >= MAX_FAILURES:
+        summary.append(
+            f"Ultimele {failures} reproduceri din noaptea asta s-au încheiat fără verdict (eșec tehnic). "
+            "Mă opresc până la noapte: de verificat serverul și abonamentul Claude."
+        )
+        return finish(summary, number="")
+    open_limit = int(os.environ.get("OPEN_LIMIT", "8"))
+    waiting = github.open_reproductions(version)
+    if len(waiting) >= open_limit:
+        summary.append(
+            f"{len(waiting)} PR-uri de reproducere așteaptă deschise (limita e {open_limit}): "
+            + ", ".join(f"#{p['number']}" for p in waiting)
+            + ". Nu pornesc altele până nu le citește cineva."
+        )
+        return finish(summary, number="")
+
+    chosen, skipped = choose(
+        github.issues(version), version, github.tried, module_exists, limit=1, failed=failed_issues(comments, opened)
+    )
     if not chosen:
         summary.append("Coada e goală: niciun issue de încercat.")
         return finish(summary, number="", skipped=skipped)
@@ -324,7 +408,7 @@ def main(argv=None):
     github.dispatch(workflow, os.environ.get("REF", version), issue["number"], os.environ["DISPATCH_TOKEN"])
     wait_listed(github, workflow, int(os.environ.get("DISPATCH_WAIT", "60")))
     summary += [
-        f"Hefaistos stă degeaba ({done} din {limit} reproduceri automate azi, {len(tonight) + 1} din {night_limit} în noaptea asta). Pornesc:",
+        f"Hefaistos stă degeaba ({done} din {limit} reproduceri automate azi, {len(tonight) + 1} din cel mult {night_limit} în noaptea asta, {len(waiting)} PR-uri de reproducere deschise). Pornesc:",
         "",
         f"- {line(issue)}",
         "",
