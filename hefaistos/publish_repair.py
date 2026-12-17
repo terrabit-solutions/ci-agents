@@ -136,7 +136,7 @@ def main():
             parts.append(f"## Checks that failed\n{bullets(result['problems'])}")
         if report.get("tried"):
             parts.append(f"## What was tried\n{bullets(report['tried'])}")
-        parts += [f"## Tests\n{tests}", diff, log]
+        parts += [f"## Tests\n{tests}", details("pre-commit", result.get("checks") or ""), diff, log]
         comment("\n\n".join(part for part in parts if part))
     print(f"{verdict}: done")
 

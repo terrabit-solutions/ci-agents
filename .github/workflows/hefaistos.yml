@@ -297,6 +297,13 @@ jobs:
           oca_init_test_database
           unbuffer $(which odoo) -d ${PGDATABASE} -i "$MODULE" --http-interface=127.0.0.1 \
             --stop-after-init 2>&1 | tail -n 20
+      # Before Claude starts: without the hooks his work could not be published.
+      - name: Install the suite's pre-commit hooks
+        run: |
+          mkdir -p .hefaistos
+          printf '%s %s\n' "$MODULE" "$NUMBER" > .hefaistos/target
+          cp .ci-agents/hefaistos/run_checks.sh .hefaistos/run_checks.sh
+          .hefaistos/run_checks.sh --install
       - name: Prepare Hefaistos
         id: prepare
         env:
@@ -313,7 +320,6 @@ jobs:
           git status --porcelain -z --untracked-files=all > "$RUNNER_TEMP/hefaistos-baseline"
           mkdir -p .hefaistos
           cp "$RUNNER_TEMP/hefaistos-baseline" .hefaistos/baseline
-          printf '%s %s\n' "$MODULE" "$NUMBER" > .hefaistos/target
           cp .ci-agents/hefaistos/run_test.sh .hefaistos/run_test.sh
           cp .hefaistos-rules/ci-agents/hefaistos/HEFAISTOS.md .hefaistos/HEFAISTOS.md
           if [ "$MODE" = repair ]; then
@@ -460,14 +466,15 @@ jobs:
             Scrii doar ${{ needs.gate.outputs.module }}/tests/test_repro_${{ needs.gate.outputs.number }}.py,
             ${{ needs.gate.outputs.module }}/tests/__init__.py și .hefaistos/report.json.
             Testul îl rulezi numai cu `.hefaistos/run_test.sh`, fără argumente, singur pe
-            apel (fără `cd`, `;`, `&&`, `|`). Ai cel mult ${{ inputs.max-turns }} de pași: lasă-ți
+            apel (fără `cd`, `;`, `&&`, `|`), iar regulile de cod ale suitei (pre-commit) cu
+            `.hefaistos/run_checks.sh`, la fel. Ai cel mult ${{ inputs.max-turns }} de pași: lasă-ți
             ultimii doi pentru report.json, care trebuie scris în orice caz.
           # The runner is persistent: file tools are limited to the job workspace and
           # Odoo's sources; home dotfiles, credentials and system paths are denied.
           claude_args: |
             --model ${{ inputs.model }}
             --max-turns ${{ inputs.max-turns }}
-            --allowedTools "Read(./**),Grep(./**),Glob(./**),Read(/${{ steps.prepare.outputs.odoo_src }}/**),Grep(/${{ steps.prepare.outputs.odoo_src }}/**),Glob(/${{ steps.prepare.outputs.odoo_src }}/**),Edit(./${{ needs.gate.outputs.module }}/tests/test_repro_${{ needs.gate.outputs.number }}.py),Write(./${{ needs.gate.outputs.module }}/tests/test_repro_${{ needs.gate.outputs.number }}.py),Edit(./${{ needs.gate.outputs.module }}/tests/__init__.py),Write(./${{ needs.gate.outputs.module }}/tests/__init__.py),Write(./.hefaistos/report.json),Edit(./.hefaistos/report.json),Bash(.hefaistos/run_test.sh)"
+            --allowedTools "Read(./**),Grep(./**),Glob(./**),Read(/${{ steps.prepare.outputs.odoo_src }}/**),Grep(/${{ steps.prepare.outputs.odoo_src }}/**),Glob(/${{ steps.prepare.outputs.odoo_src }}/**),Edit(./${{ needs.gate.outputs.module }}/tests/test_repro_${{ needs.gate.outputs.number }}.py),Write(./${{ needs.gate.outputs.module }}/tests/test_repro_${{ needs.gate.outputs.number }}.py),Edit(./${{ needs.gate.outputs.module }}/tests/__init__.py),Write(./${{ needs.gate.outputs.module }}/tests/__init__.py),Write(./.hefaistos/report.json),Edit(./.hefaistos/report.json),Bash(.hefaistos/run_test.sh),Bash(.hefaistos/run_checks.sh)"
             --disallowedTools "Read(~/.*),Read(~/.*/**),Read(~/runner-*/.*),Read(//etc/**),Read(//proc/**),Read(//root/**)"
       - name: Hefaistos repairs
         id: repair
@@ -504,13 +511,14 @@ jobs:
             .hefaistos/odoo_src, iar modulele din alte repo-uri în cel din .hefaistos/addons_src.
 
             Testele le rulezi numai cu `.hefaistos/run_test.sh` (testul de reproducere) și
-            `.hefaistos/run_test.sh all` (toate testele modulului), fiecare singur pe apel
+            `.hefaistos/run_test.sh all` (toate testele modulului), iar regulile de cod ale
+            suitei (pre-commit) cu `.hefaistos/run_checks.sh`, fiecare singur pe apel
             (fără `cd`, `;`, `&&`, `|`). Ai cel mult ${{ inputs.repair-max-turns }} de pași:
             lasă-ți ultimii doi pentru .hefaistos/repair.json, care trebuie scris în orice caz.
           claude_args: |
             --model ${{ inputs.model }}
             --max-turns ${{ inputs.repair-max-turns }}
-            --allowedTools "Read(./**),Grep(./**),Glob(./**),Read(/${{ steps.prepare.outputs.odoo_src }}/**),Grep(/${{ steps.prepare.outputs.odoo_src }}/**),Glob(/${{ steps.prepare.outputs.odoo_src }}/**),Read(/${{ steps.prepare.outputs.addons_src }}/**),Grep(/${{ steps.prepare.outputs.addons_src }}/**),Glob(/${{ steps.prepare.outputs.addons_src }}/**),Edit(./${{ needs.gate.outputs.module }}/**),Write(./${{ needs.gate.outputs.module }}/**),Write(./.hefaistos/repair.json),Edit(./.hefaistos/repair.json),Bash(.hefaistos/run_test.sh),Bash(.hefaistos/run_test.sh all)"
+            --allowedTools "Read(./**),Grep(./**),Glob(./**),Read(/${{ steps.prepare.outputs.odoo_src }}/**),Grep(/${{ steps.prepare.outputs.odoo_src }}/**),Glob(/${{ steps.prepare.outputs.odoo_src }}/**),Read(/${{ steps.prepare.outputs.addons_src }}/**),Grep(/${{ steps.prepare.outputs.addons_src }}/**),Glob(/${{ steps.prepare.outputs.addons_src }}/**),Edit(./${{ needs.gate.outputs.module }}/**),Write(./${{ needs.gate.outputs.module }}/**),Write(./.hefaistos/repair.json),Edit(./.hefaistos/repair.json),Bash(.hefaistos/run_test.sh),Bash(.hefaistos/run_test.sh all),Bash(.hefaistos/run_checks.sh)"
             --disallowedTools "Edit(./${{ needs.gate.outputs.module }}/tests/**),Write(./${{ needs.gate.outputs.module }}/tests/**),Edit(./${{ needs.gate.outputs.module }}/security/**),Write(./${{ needs.gate.outputs.module }}/security/**),Read(~/.*),Read(~/.*/**),Read(~/runner-*/.*),Read(//etc/**),Read(//proc/**),Read(//root/**)"
       - name: Verdict of the repair
         if: always() && needs.gate.outputs.mode == 'repair' && steps.repair.outcome != 'skipped'
@@ -520,6 +528,8 @@ jobs:
           git config --global --add safe.directory "$PWD"
           out="$RUNNER_TEMP/hefaistos-out"
           rm -rf "$out" && mkdir -p "$out"
+          # Before the tests: the hooks may format the files.
+          .hefaistos/run_checks.sh && export CHECKS_STATUS=0 || export CHECKS_STATUS=1
           .hefaistos/run_test.sh && repro=0 || repro=$?
           repro_log=$(ls -t .hefaistos/logs/run-*.log | head -n 1)
           .hefaistos/run_test.sh all && all=0 || all=$?
@@ -552,6 +562,8 @@ jobs:
           out="$RUNNER_TEMP/hefaistos-out"
           rm -rf "$out" && mkdir -p "$out"
           if [ -f "$MODULE/tests/test_repro_${NUMBER}.py" ]; then
+            # Before the test: the hooks may format the files.
+            .hefaistos/run_checks.sh && export CHECKS_STATUS=0 || export CHECKS_STATUS=1
             .hefaistos/run_test.sh > "$RUNNER_TEMP/last-run.txt" 2>&1 || true
             log=$(ls -t .hefaistos/logs/run-*.log | head -n 1)
           else
