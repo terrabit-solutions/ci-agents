@@ -3,18 +3,24 @@
 
     python3 -I hefaistos/check_repair.py <module> <number> <repro_log> <repro_status> <module_log> <module_status> <out_dir>
     python3 -I hefaistos/check_repair.py --before <module> <number> <repro_log> <out_dir>
+    python3 -I hefaistos/check_repair.py --failing <number> <module_log>
 
 With --before, ahead of Claude: the test must still fail on the up to date branch. Otherwise
 result.json says already_fixed (it passes) or not_started (it is broken) and Claude is not
 started; the last line printed is "go" or "stop".
 
+With --failing, also ahead of Claude: the tests of the module that fail without the repair, one
+a line. FAILED_BEFORE names the file with them at the verdict.
+
 Run after Claude, in the checkout of the reproduction PR, once the workflow has run the
 reproduction test and then all the tests of the module one last time (their logs and exit
 codes). A repair counts as "fixed" only when Claude says so and:
   - every change is inside <module>/, outside its tests, security and generated pages
-    (path_problem, checked again by publish_repair.py where the write token is);
+    (path_problem, checked again by publish_repair.py where the write token is). The pages that
+    run_checks.sh generated are published with it;
   - the manifest differs only by a higher version, and readme/HISTORY.md has its entry;
-  - the reproduction test and all the module's tests pass;
+  - the reproduction test and all the module's tests pass, without those that failed before the
+    repair too: they are named on the PR, not held against it;
   - the suite's pre-commit hooks pass on the files of the PR (run_checks.sh).
 Otherwise the verdict is Claude's own refusal (needs_decision, elsewhere) or not_fixed, and
 nothing is pushed: publish_repair.py comments, with the diff.
@@ -44,10 +50,14 @@ FORBIDDEN = (
     ("README.rst", "generated"),
     ("README.md", "generated"),
 )
+# Generated pages the workflow may publish, when the suite's generators wrote them.
+GENERATED = ("README.rst", "static/description/index.html")
 
 
-def path_problem(path, module):
+def path_problem(path, module, generated=()):
     """Why a repair may not write this path, or None."""
+    if path in generated and path in {f"{module}/{page}" for page in GENERATED}:
+        return None
     if not re.fullmatch(r"[A-Za-z0-9_./@+-]+", path) or ".." in path.split("/") or not path.startswith(f"{module}/"):
         return f"change outside {module}/: {path}"
     inside = path[len(module) + 1:]
@@ -86,17 +96,26 @@ def manifest_problems(module):
     return problems
 
 
-def module_outcome(log_text, status):
-    """(passed?, detail) of the run of all the module's tests."""
-    failures = sorted({name for _k, name in re.findall(r"(FAIL|ERROR): (?:Subtest )?(\S+)", log_text)})
-    if failures:
-        return False, "failed: " + ", ".join(failures[:15])
+def failing(log_text):
+    """The tests that failed. setUpClass comes with its class: the name alone would stand for all."""
+    found = re.findall(r"(?:FAIL|ERROR): (?:Subtest )?(\S+)(?: \((\S+)\))?", log_text)
+    return {f"{name} ({where})" if where and name.startswith(("setUp", "tearDown")) else name for name, where in found}
+
+
+def module_outcome(log_text, status, before=frozenset()):
+    """(passed?, detail) of the run of all the module's tests; <before>: failed without the repair."""
+    failures = failing(log_text)
+    new, old = sorted(failures - before), sorted(failures & before)
+    known = f"; failed before the repair too: {', '.join(old[:15])}" if old else ""
+    if new:
+        return False, "failed: " + ", ".join(new[:15]) + known
     ran = sum(int(total) for _f, _e, total in re.findall(r"(\d+) failed, (\d+) error\(s\) of (\d+) tests", log_text))
-    if status != "0":
+    # Failed tests alone end Odoo with 1; a time limit or a crash is something else.
+    if status != "0" and not (old and status == "1"):
         return False, f"Odoo ended with exit code {status}" + (" (time limit)" if status == "124" else "")
     if not ran:
         return False, "no test ran"
-    return True, f"{ran} test(s) passed"
+    return True, f"{ran} test(s) ran, none newly failed{known}" if old else f"{ran} test(s) passed"
 
 
 def read(path):
@@ -133,15 +152,20 @@ def before(module, number, log, out_dir):
 def main():
     if sys.argv[1] == "--before":
         return before(*sys.argv[2:6])
+    if sys.argv[1] == "--failing":
+        own = f"TestRepro{sys.argv[2]}"
+        print("\n".join(sorted(name for name in failing(read(sys.argv[3])) if own not in name)))
+        return
     module, number, repro_log, repro_status, module_log, module_status, out_dir = sys.argv[1:8]
     changes = [(code, path) for code, path in changed_paths() if not path.startswith(".hefaistos/")]
     if os.environ.get("CLAUDE_OUTCOME") == "failure" and not changes and not os.path.exists(".hefaistos/repair.json"):
         print("technical failure: Claude's step failed, no report and no change; no verdict")
         return
 
+    generated = read(".hefaistos/generated").splitlines()
     problems, files = [], []
     for code, path in changes:
-        problem = path_problem(path, module)
+        problem = path_problem(path, module, generated)
         if not problem and ("D" in code or code[0] in "RC" or os.path.islink(path)):
             problem = f"{path}: deleted, renamed or a link"
         if problem:
@@ -164,11 +188,12 @@ def main():
     repro_text, module_text = read(repro_log), read(module_log)
     outcome, detail = classify(repro_text, number)
     repro_ok = outcome == "passed" and repro_status == "0"
-    module_ok, module_detail = module_outcome(module_text, module_status)
+    module_ok, module_detail = module_outcome(
+        module_text, module_status, frozenset(read(os.environ.get("FAILED_BEFORE", "")).splitlines()))
 
     verdict = claimed if claimed in ("needs_decision", "elsewhere") else "not_fixed"
     if claimed == "fixed":
-        if not [path for path in files if not path.endswith((".md", "__manifest__.py"))]:
+        if not [path for path in files if path not in generated and not path.endswith((".md", "__manifest__.py"))]:
             problems.append("no code was changed")
         problems += manifest_problems(module)
         if not repro_ok:
@@ -183,7 +208,8 @@ def main():
     os.makedirs(os.path.join(out_dir, "files"), exist_ok=True)
     if files:
         git("add", "--intent-to-add", "--", *files)
-    diff = git("diff", "HEAD", "--", *files) if files else ""
+    written = [path for path in files if path not in generated]
+    diff = git("diff", "HEAD", "--", *written) if written else ""
     if verdict == "fixed":
         for path in files:
             dest = os.path.join(out_dir, "files", path)
@@ -196,6 +222,7 @@ def main():
         "claimed": claimed,
         "problems": problems,
         "files": files,
+        "generated": [path for path in files if path in generated],
         "modes": {path: "100755" if os.access(path, os.X_OK) else "100644" for path in files},
         "repro": f"{outcome} ({detail})",
         "module_tests": module_detail,

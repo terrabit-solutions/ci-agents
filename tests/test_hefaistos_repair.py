@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -58,6 +59,7 @@ class TestVerdict(unittest.TestCase):
         self.write(".hefaistos/repair.json", json.dumps({"verdict": verdict, "summary": "s"}))
 
     def check(self, repro=PASSED, module=PASSED, status="0", outcome="success"):
+        shutil.rmtree(self.repo / ".hefaistos/out", ignore_errors=True)  # as the workflow does
         self.write(".hefaistos/repro.log", repro)
         self.write(".hefaistos/all.log", module)
         subprocess.run(
@@ -87,6 +89,42 @@ class TestVerdict(unittest.TestCase):
         self.assertRefused(self.check(module=BROKEN, status="1"), "TestOther.test_y")
         self.assertRefused(self.check(module="", status="124"), "time limit")
         self.assertRefused(self.check(module=""), "no test ran")
+
+    def test_what_failed_before_is_not_held_against_it(self):
+        self.fix()
+        self.write(".hefaistos/before.log", BROKEN + FAILED)
+        names = subprocess.run(
+            [sys.executable, "-I", str(SCRIPTS / "check_repair.py"), "--failing", "7", ".hefaistos/before.log"],
+            cwd=self.repo, check=True, capture_output=True, text=True).stdout
+        self.assertEqual(names, "TestOther.test_y\n")
+        self.write(".hefaistos/before.txt", names)
+        with mock.patch.dict(os.environ, {"FAILED_BEFORE": ".hefaistos/before.txt"}):
+            result = self.check(module=BROKEN, status="1")
+            self.assertEqual((result["verdict"], result["problems"]), ("fixed", []))
+            self.assertIn("failed before the repair too: TestOther.test_y", result["module_tests"])
+            new = BROKEN.replace("test_y", "test_z")
+            self.assertRefused(self.check(module=BROKEN + new, status="1"), "failed: TestOther.test_z; failed before")
+            self.assertRefused(self.check(module=BROKEN, status="124"), "time limit")
+
+    def test_set_up_class_is_told_by_its_class(self):
+        repair = load("check_repair")
+        self.assertEqual(repair.failing("ERROR: setUpClass (odoo.addons.m.tests.test_a.TestA)\nFAIL: TestB.test_b\n"),
+                         {"setUpClass (odoo.addons.m.tests.test_a.TestA)", "TestB.test_b"})
+
+    def test_only_generated_pages_are_published(self):
+        self.fix()
+        page = "mod/static/description/index.html"
+        self.write(page, "<p>page</p>")
+        self.assertRefused(self.check(), "generated")
+        self.write(".hefaistos/generated", f"{page}\n")
+        result = self.check()
+        self.assertEqual((result["verdict"], result["generated"]), ("fixed", [page]))
+        self.assertIn(page, result["files"])
+        self.assertNotIn("<p>page</p>", result["diff"])
+        # The list opens only the two pages, nothing else.
+        self.write("mod/security/x.xml", "x")
+        self.write(".hefaistos/generated", f"{page}\nmod/security/x.xml\n")
+        self.assertRefused(self.check(), "security")
 
     def test_changed_test_refuses_it(self):
         self.fix()

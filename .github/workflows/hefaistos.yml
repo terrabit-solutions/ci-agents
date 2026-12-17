@@ -176,7 +176,7 @@ jobs:
       group: hefaistos-${{ github.repository }}-${{ needs.gate.outputs.number }}
       cancel-in-progress: false
     runs-on: ["self-hosted", "linux", "odoo"]
-    timeout-minutes: ${{ needs.gate.outputs.mode == 'repair' && 180 || 90 }}
+    timeout-minutes: ${{ needs.gate.outputs.mode == 'repair' && 240 || 90 }}
     # Inside a container the default shell is sh; the steps use bash syntax.
     defaults:
       run:
@@ -307,6 +307,15 @@ jobs:
           oca_init_test_database
           unbuffer $(which odoo) -d ${PGDATABASE} -i "$MODULE" --http-interface=127.0.0.1 \
             --stop-after-init 2>&1 | tail -n 20
+          # The marketplace code calls with_delay, which only the job engine brings: no module
+          # depends on it, the suite's CI has it because it installs everything.
+          engine=$(psql -d "${PGDATABASE}" -tAc "SELECT e.name FROM ir_module_module e, ir_module_module m
+            WHERE e.name = 'deltatech_marketplace_background_job' AND e.state = 'uninstalled'
+              AND m.name = 'deltatech_marketplace' AND m.state = 'installed'")
+          if [ -n "$engine" ]; then
+            unbuffer $(which odoo) -d ${PGDATABASE} -i "$engine" --http-interface=127.0.0.1 \
+              --stop-after-init 2>&1 | tail -n 20
+          fi
       # Before Claude starts: without the hooks his work could not be published.
       - name: Install the suite's pre-commit hooks
         run: |
@@ -384,7 +393,14 @@ jobs:
           .hefaistos/run_test.sh || true
           log=$(ls -t .hefaistos/logs/run-*.log | head -n 1)
           python3 -I .ci-agents/hefaistos/check_repair.py --before "$MODULE" "$NUMBER" "$log" "$out" | tee "$RUNNER_TEMP/before.txt"
-          echo "go=$(tail -n 1 "$RUNNER_TEMP/before.txt")" >> "$GITHUB_OUTPUT"
+          go=$(tail -n 1 "$RUNNER_TEMP/before.txt")
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+          [ "$go" = go ] || exit 0
+          # The tests of the module that fail already are not the repair's fault.
+          .hefaistos/run_test.sh all > /dev/null 2>&1 || true
+          log=$(ls -t .hefaistos/logs/run-*.log | head -n 1)
+          python3 -I .ci-agents/hefaistos/check_repair.py --failing "$NUMBER" "$log" | tee "$RUNNER_TEMP/failed-before.txt"
+          cp "$RUNNER_TEMP/failed-before.txt" .hefaistos/failed_before.txt
       # The action's own Bun setup needs `unzip`, which the runner lacks: install the npm
       # archive with tar instead, downloaded once per runner (the tool cache persists).
       - name: Install Bun without unzip
@@ -522,6 +538,7 @@ jobs:
         if: always() && needs.gate.outputs.mode == 'repair' && steps.repair.outcome != 'skipped'
         env:
           CLAUDE_OUTCOME: ${{ steps.repair.outcome }}
+          FAILED_BEFORE: ${{ runner.temp }}/failed-before.txt
         run: |
           git config --global --add safe.directory "$PWD"
           out="$RUNNER_TEMP/hefaistos-out"

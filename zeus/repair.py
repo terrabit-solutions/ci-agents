@@ -425,6 +425,25 @@ def said(items):
             for i in items if (i.get("body") or "").strip()]
 
 
+def without_unanswered(comments, heard):
+    """The comments, without Zeus's decisions nobody answered: reading his own old verdict he
+    repeats it, mistake included. One that <heard> accepts an answer to stays, as its question."""
+    kept, answered = [], False
+    for comment in reversed(comments):
+        if author(comment) == ZEUS and DECISION.match(comment.get("body") or ""):
+            if answered:
+                kept.append(comment)
+            answered = False
+            continue
+        answered = answered or heard(comment)
+        kept.append(comment)
+    return kept[::-1]
+
+
+def by_a_person(comment):
+    return not (author(comment) or "[bot]").endswith("[bot]")
+
+
 def save_diff(github, number, folder, size=80000):
     """The diff of a PR in <folder>/diffs/<number>.diff; its files, for context.json."""
     files = github.files(number)
@@ -459,7 +478,8 @@ def context(github, number, folder):
                   "comments": said(state["issue_comments"])},
         "pr": {"number": number, "title": pr["title"], "labels": sorted(labels_of(pr)),
                "text": cut(pr.get("body"), 20000), "files": save_diff(github, number, folder),
-               "comments": said(state["comments"]), "reviews": said(state["reviews"]),
+               "comments": said(without_unanswered(state["comments"], lambda c: by_a_person(c) or author(c) == HEFAISTOS)),
+               "reviews": said(state["reviews"]),
                "line_comments": said(github.review_comments(number))},
         "prs_that_mention_the_issue": [
             {"number": o["number"], "title": o["title"], "state": o["state"], "draft": bool(o.get("draft")),
@@ -499,7 +519,8 @@ def leftover_context(github, number, folder):
         "max_cases": lo.MAX_CASES,
         "suites_where_cases_can_be_opened": list(lo.SUITES),
         "issue": {"number": number, "title": issue["title"], "labels": sorted(labels_of(issue)), "opened": issue["created_at"],
-                  "text": cut(issue.get("body"), 20000), "comments": said(state["comments"])},
+                  "text": cut(issue.get("body"), 20000),
+                  "comments": said(without_unanswered(state["comments"], by_a_person))},
         "merged_fixes": [
             {"number": p["number"], "title": p["title"], "merged": p["merged_at"], "text": cut(p.get("body"), 20000),
              "comments": said(github.comments(p["number"])), "reviews": said(github.reviews(p["number"])),
