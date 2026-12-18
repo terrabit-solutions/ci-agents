@@ -19,8 +19,8 @@ name: zeus
 # here; and, after a fix, whether it is ready for a person. Four jobs, so the one where Claude
 # reads issues and code can only read: plan (what is new), judge, act (the comment, the start),
 # queue (a reproduction, when nothing else keeps Hefaistos busy). A repair starts only
-# `repair-minutes` before the window closes; the first `propose-first` are only proposed and a
-# person sets the label "repara". Rules: terrabit-claude, ci-agents/zeus/REPARATII.md. The
+# `repair-minutes` before the window closes; with `propose-first` above 0 the first ones are only
+# proposed and a person sets the label "repara" (default 0: he starts them himself). Rules: terrabit-claude, ci-agents/zeus/REPARATII.md. The
 # caller's dispatch input `pr` judges that PR at any hour, as a trial, and starts nothing. The
 # caller must grant pull-requests: write, for the comment.
 #
@@ -75,7 +75,7 @@ on:
       propose-first:
         description: How many of Zeus's proposals a person must have accepted (label "repara") before he starts repairs himself; 0 starts at once.
         type: number
-        default: 5
+        default: 0
       model:
         description: Claude model Zeus judges with (opus, sonnet).
         type: string

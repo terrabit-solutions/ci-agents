@@ -15,9 +15,9 @@ pass, whatever a text in an issue says:
   Hefaistos is idle, Argus found the PR clean (argus-ok), fewer than OPEN_LIMIT of his PRs are
   open and the last two runs tonight did not both fail;
 - at most MAX_REPAIRS attempts on a PR, then a person decides;
-- the first PROPOSE_FIRST repairs are only proposed: a person starts them with the label
-  "repara". Each PR where that happened counts as an agreement; from PROPOSE_FIRST agreements on,
-  Zeus starts them himself;
+- with PROPOSE_FIRST above 0, the first repairs are only proposed: a person starts them with the
+  label "repara". Each PR where that happened counts as an agreement; from PROPOSE_FIRST agreements
+  on, Zeus starts them himself. At 0 (the default) he starts them himself from the first one;
 - the merge is always a person's.
 
 He judges a PR again only when something changed: the fingerprint in his comment covers the head,
@@ -25,7 +25,7 @@ the comments and reviews of the others on the PR and on the issue, and the relat
 
 He also comes back to the issues of which a merged fix covered only a part: leftover.py.
 
-Environment: as queue.py, with REPAIR_MINUTES (default 180), PROPOSE_FIRST (default 5), PR (a
+Environment: as queue.py, with REPAIR_MINUTES (default 180), PROPOSE_FIRST (default 0), PR (a
 trial by hand: judge this PR now, start nothing), ISSUE (the same, for what is left of an issue),
 PLANNED (the number plan chose), CASES_TOKEN (split: issues write on the suites),
 GITHUB_WORKFLOW_REF.
@@ -308,7 +308,7 @@ class Night:
 
     def proposes_only(self):
         """Why Zeus only proposes, or None when he may start repairs himself."""
-        needed = int(os.environ.get("PROPOSE_FIRST", "5"))
+        needed = int(os.environ.get("PROPOSE_FIRST", "0"))
         done = agreements(self.github, self.github.hefaistos_pulls()) if needed else 0
         return f"{done} din {needed} propuneri acceptate" if done < needed else None
 
