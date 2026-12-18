@@ -144,7 +144,8 @@ class TestPlan(unittest.TestCase):
         self.assertEqual(self.plan(self.decided(Fake()))[:2], ("start", 8))
         self.assertEqual(self.plan(self.decided(Fake()), now=LATE)[0], "none")
         self.assertEqual(self.plan(self.decided(Fake(active=[{"id": 1}])))[0], "none")
-        self.assertEqual(self.plan(self.decided(Fake(accepted=4)))[0], "none")
+        self.assertEqual(self.plan(self.decided(Fake(accepted=4)), PROPOSE_FIRST="5")[0], "none")
+        self.assertEqual(self.plan(self.decided(Fake(accepted=0)))[:2], ("start", 8))
 
     def test_decision_of_somebody_else_does_not_count(self):
         fake = Fake()
@@ -177,11 +178,11 @@ class TestApply(unittest.TestCase):
 
     def test_first_ones_are_only_proposed(self):
         fake = Fake(accepted=4)
-        self.apply(fake, self.REPAIR)
+        self.apply(fake, self.REPAIR, PROPOSE_FIRST="5")
         self.assertEqual(fake.started, [])
         self.assertIn("A proposal", fake.posted[0][1])
         fake = Fake(accepted=0)
-        self.apply(fake, self.REPAIR, PROPOSE_FIRST="0")
+        self.apply(fake, self.REPAIR)
         self.assertEqual(len(fake.started), 1)
 
     def test_limits_hold_whatever_he_decides(self):
