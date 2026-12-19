@@ -34,8 +34,8 @@ An issue whose reproduction failed technically tonight is left for another night
 Environment: GITHUB_TOKEN (issues, pull requests, contents, actions read on REPO), REPO (owner/name),
 DISPATCH_TOKEN (actions write; only without --dry-run; the caller's GITHUB_TOKEN may
 dispatch a workflow of its own repository), VERSION (default 19.0), WORKFLOW (default
-hefaistos.yml), DAILY_LIMIT (default 10), WINDOW (default 20-05), RUN_MINUTES (default 90), NIGHT_LIMIT
-(default 15), OPEN_LIMIT (default 8),
+hefaistos.yml), DAILY_LIMIT (default 30), WINDOW (default 20-05), RUN_MINUTES (default 90), NIGHT_LIMIT
+(default 45), OPEN_LIMIT (default 16),
 DISPATCHERS (default github-actions[bot],hefaistos-terrabit[bot]), NOW (ISO time, tests),
 GITHUB_STEP_SUMMARY, GITHUB_OUTPUT.
 """
@@ -324,7 +324,7 @@ def main(argv=None):
     repo = os.environ["REPO"]
     version = os.environ.get("VERSION", "19.0")
     workflow = os.environ.get("WORKFLOW", "hefaistos.yml")
-    limit = int(os.environ.get("DAILY_LIMIT", "10"))
+    limit = int(os.environ.get("DAILY_LIMIT", "30"))
     github = GitHub(repo, os.environ["GITHUB_TOKEN"])
     modules = {}
 
@@ -361,7 +361,7 @@ def main(argv=None):
             "ca să se termine până la închiderea ferestrei. Nu pornesc nimic."
         )
         return finish(summary, number="")
-    night_limit = int(os.environ.get("NIGHT_LIMIT", "15"))
+    night_limit = int(os.environ.get("NIGHT_LIMIT", "45"))
     dispatchers = {d.strip() for d in os.environ.get("DISPATCHERS", "github-actions[bot],hefaistos-terrabit[bot]").split(",") if d.strip()}
     tonight = dispatched_since(github.runs_since(workflow, opened), opened, dispatchers)
     if len(tonight) >= night_limit:
@@ -389,7 +389,7 @@ def main(argv=None):
             "Mă opresc până la noapte: de verificat serverul și abonamentul Claude."
         )
         return finish(summary, number="")
-    open_limit = int(os.environ.get("OPEN_LIMIT", "8"))
+    open_limit = int(os.environ.get("OPEN_LIMIT", "16"))
     waiting = github.open_reproductions(version)
     if len(waiting) >= open_limit:
         summary.append(

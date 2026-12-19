@@ -51,7 +51,7 @@ on:
       daily-limit:
         description: The daily limit of automatic reproductions of the Hefaistos caller (as its daily-limit).
         type: number
-        default: 10
+        default: 30
       window:
         description: Hours of the night (Romanian time, from-to) when Zeus may start Hefaistos.
         type: string
@@ -59,7 +59,7 @@ on:
       night-limit:
         description: Safety net, the most issues Zeus hands to Hefaistos in one night; the time decides first.
         type: number
-        default: 15
+        default: 45
       run-minutes:
         description: The longest a reproduction may take (the timeout of Hefaistos's job); none starts later than this before the window closes.
         type: number
@@ -67,7 +67,7 @@ on:
       open-limit:
         description: Zeus starts nothing while this many reproduction PRs are open.
         type: number
-        default: 8
+        default: 16
       repair-minutes:
         description: The longest a repair may take (the timeout of Hefaistos's job); none starts later than this before the window closes.
         type: number
