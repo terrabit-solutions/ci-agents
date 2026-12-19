@@ -205,7 +205,7 @@ class TestRun(unittest.TestCase):
         self.assertEqual(fake.dispatched, [("hefaistos.yml", "19.0", 8, "write")])
         self.assertIn("issue=8", output)
         self.assertIn("#8 P1", summary)
-        self.assertIn("3 din 10", summary)
+        self.assertIn("3 din 30", summary)
 
     def test_busy_does_nothing(self):
         fake = FakeGitHub([issue(7, "[a] x")], active=[{"id": 1, "html_url": "u"}])
@@ -215,7 +215,7 @@ class TestRun(unittest.TestCase):
         self.assertIn("issue=\n", output)
 
     def test_daily_limit_does_nothing(self):
-        fake = FakeGitHub([issue(7, "[a] x")], today=10)
+        fake = FakeGitHub([issue(7, "[a] x")], today=30)
         summary, _ = self.run_queue(fake)
         self.assertEqual(fake.dispatched, [])
         self.assertIn("Plafonul", summary)
@@ -245,12 +245,12 @@ class TestRun(unittest.TestCase):
 
     def test_night_limit(self):
         person = self.zeus_run(40, triggering_actor={"login": "dhongu"})
-        runs = [self.zeus_run(n) for n in range(10, 24)]
-        comments = [self.comment(n, 1000 + n) for n in range(10, 25)]
+        runs = [self.zeus_run(n) for n in range(10, 54)]
+        comments = [self.comment(n, 1000 + n) for n in range(10, 55)]
         fake = FakeGitHub([issue(7, "[a] x")], runs=runs + [person], comments=comments)
         self.run_queue(fake)
         self.assertEqual(len(fake.dispatched), 1)
-        fake = FakeGitHub([issue(7, "[a] x")], runs=runs + [self.zeus_run(24)], comments=comments)
+        fake = FakeGitHub([issue(7, "[a] x")], runs=runs + [self.zeus_run(54)], comments=comments)
         summary, _ = self.run_queue(fake)
         self.assertEqual(fake.dispatched, [])
         self.assertIn("Plafonul nopții", summary)
@@ -293,13 +293,13 @@ class TestRun(unittest.TestCase):
         self.assertIn("another night", summary)
 
     def test_open_reproductions_stop(self):
-        fake = FakeGitHub([issue(7, "[a] x")], waiting=7)
+        fake = FakeGitHub([issue(7, "[a] x")], waiting=15)
         self.run_queue(fake)
         self.assertEqual(len(fake.dispatched), 1)
-        fake = FakeGitHub([issue(7, "[a] x")], waiting=8)
+        fake = FakeGitHub([issue(7, "[a] x")], waiting=16)
         summary, _ = self.run_queue(fake)
         self.assertEqual(fake.dispatched, [])
-        self.assertIn("8 PR-uri", summary)
+        self.assertIn("16 PR-uri", summary)
 
     def test_dry_run_starts_nothing(self):
         fake = FakeGitHub([issue(n, f"[a] {n}") for n in range(1, 8)], active=[{"id": 1, "html_url": "u"}])

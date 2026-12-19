@@ -302,7 +302,7 @@ class Night:
         if zq.failures_in_a_row(tonight, self.github.comments_since(self.opened)) >= zq.MAX_FAILURES:
             return "ultimele rulări ale lui Hefaistos s-au încheiat fără verdict"
         waiting = len(self.github.open_reproductions(self.version))
-        if waiting >= int(env.get("OPEN_LIMIT", "8")):
+        if waiting >= int(env.get("OPEN_LIMIT", "16")):
             return f"{waiting} PR-uri ale lui Hefaistos așteaptă citite"
         return None
 
