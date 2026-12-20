@@ -33,6 +33,17 @@ on:
           each finding (pilot: off by default).
         type: boolean
         default: false
+      codex:
+        description: >-
+          Also run the job `argus / codex`: Codex (OpenAI) as a second, informative reviewer
+          (read-only, JSON answer, posted by a step without AI). Needs the OPENAI_API_KEY
+          secret and Codex in /opt/codex on the runner (pilot: off by default).
+        type: boolean
+        default: false
+      codex-model:
+        description: The model Codex reviews with.
+        type: string
+        default: gpt-6-luna
     # Declared so that a caller outside the organization can pass them by name:
     # `secrets: inherit` only crosses repositories of the same organization.
     secrets:
@@ -41,6 +52,8 @@ on:
       ARGUS_APP_ID:
         required: false
       ARGUS_APP_PRIVATE_KEY:
+        required: false
+      OPENAI_API_KEY:
         required: false
 
 jobs:
@@ -717,3 +730,336 @@ jobs:
             echo "::error::Argus: $BLOCKING blocking and $IMPORTANT important issues left; fix them and push to the PR."
             exit 1
           fi
+
+  # Codex as a second reviewer, next to `review` (which stays as it is). Informative: it does not
+  # touch argus-ok, the draft or the verdict of `review`, and nothing requires this job.
+  # Codex gets no token: it reads the workspace and the diff prepared below, in its own read-only
+  # sandbox (bwrap, no network for the commands it runs), and answers with JSON. The step after
+  # it, without AI, posts the findings with the same scripts as Argus ("[Codex]" prefix).
+  # The Codex CLI is installed by root in /opt/codex/<version> (ticket 10182), with an AppArmor
+  # profile that gives user namespaces to that bwrap only; the job fails if it is missing.
+  codex:
+    needs: review
+    # After `review`, also when it is red (issues left): that is when a second opinion helps.
+    # Not on [DOC] / [I18N] PRs, not on forks, not on Mentor's pushes.
+    if: >-
+      always() && !cancelled() && inputs.codex &&
+      needs.review.result != 'skipped' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.sender.login != 'mentor-terrabit[bot]' &&
+      !startsWith(github.event.pull_request.title, '[DOC]') &&
+      !startsWith(github.event.pull_request.title, '[I18N]')
+    concurrency:
+      group: argus-codex-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    runs-on: ${{ fromJSON(inputs.runs-on || '["self-hosted", "linux", "agents"]') }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+      GIT_HTTP_LOW_SPEED_TIME: "60"
+      CODEX_VERSION: 0.172.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            /*
+            !*.png
+            !*.jpg
+            !*.jpeg
+            !*.gif
+            !*.pdf
+            /*/static/description/*.png
+          sparse-checkout-cone-mode: false
+      # Argus reads the PR and comments through `gh`, which the runner may lack.
+      - name: Install gh if missing
+        env:
+          GH_VERSION: "2.102.0"
+          # SHA-256 of gh_2.102.0_amd64.deb in the official apt repository (cli.github.com/packages).
+          GH_DEB_SHA256: "7e54a307f90afdc59796c325ec0c49fb09e6c18537727207a8ac7513584ea5b0"
+        run: |
+          if ! command -v gh >/dev/null; then
+            # From the official apt repository, not GitHub Releases: on 08.11.2026 both
+            # github.com/.../releases/download and the release asset API answered 504 for hours.
+            # Only the .deb is cached (the tool cache persists on the self-hosted runners); it is
+            # checked on every run and extracted fresh, with Python (no dpkg or ar needed).
+            deb="$RUNNER_TOOL_CACHE/gh/gh_${GH_VERSION}_amd64.deb"
+            mkdir -p "$(dirname "$deb")"
+            if ! echo "$GH_DEB_SHA256  $deb" | sha256sum -c --status - 2>/dev/null; then
+              curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 20 --max-time 300 \
+                -o "$deb" "https://cli.github.com/packages/pool/main/g/gh/gh_${GH_VERSION}_amd64.deb"
+              echo "$GH_DEB_SHA256  $deb" | sha256sum -c -
+            fi
+            rm -rf "$RUNNER_TEMP/gh" && mkdir -p "$RUNNER_TEMP/gh"
+            python3 - "$deb" "$RUNNER_TEMP/gh" <<'PY'
+          import io, os, sys, tarfile
+          deb, out = sys.argv[1], sys.argv[2]
+          with open(deb, "rb") as handle:
+              data = handle.read()
+          assert data[:8] == b"!<arch>\n", "not a .deb"
+          pos = 8
+          while pos < len(data):
+              name = data[pos:pos + 16].decode().strip().rstrip("/")
+              size = int(data[pos + 48:pos + 58])
+              pos += 60
+              if name.startswith("data.tar"):
+                  with tarfile.open(fileobj=io.BytesIO(data[pos:pos + size])) as archive:
+                      binary = archive.extractfile("./usr/bin/gh").read()
+                  with open(os.path.join(out, "gh"), "wb") as handle:
+                      handle.write(binary)
+                  os.chmod(os.path.join(out, "gh"), 0o755)
+                  break
+              pos += size + size % 2
+          else:
+              sys.exit("usr/bin/gh not found in the .deb")
+          PY
+            echo "$RUNNER_TEMP/gh" >> "$GITHUB_PATH"
+          fi
+      # Comments signed by the Argus GitHub App; the same token reads this repository.
+      - name: Argus app token
+        id: app
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: Iv23liGeN7tupqZ8jQoZ # Argus Terrabit, public Client ID
+          private-key: ${{ secrets.ARGUS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+          permission-pull-requests: write
+      # A freshly made app token may answer 404 ("Repository not found") for a few
+      # minutes, seen on 27.10 07:17-07:45: wait until it sees the repository instead
+      # of failing on the first git or gh call.
+      - name: Wait until the Argus token sees the repository
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          for i in 1 2 3 4 5 6 7 8; do
+            gh api "repos/$REPO" --silent 2>/dev/null && exit 0
+            echo "The new token does not see $REPO yet (404), retrying in $((i * 5))s."
+            sleep $((i * 5))
+          done
+          echo "::error::The app token still does not see $REPO after 3 minutes."
+          exit 1
+      # The small shared repositories (these scripts, the rules, tb-odoo-lint) are kept as one
+      # clone each in the runner's tool cache: a run only fetches what changed since the last
+      # review (a new push on the same PR, or any other PR on this runner), instead of a fresh
+      # actions/checkout of each (~30 s). The helper stays in $RUNNER_TEMP for the rules step.
+      - name: Shared Argus scripts and lint, from the runner's cache
+        env:
+          AGENTS_REF: ${{ inputs.agents-ref }}
+          WITH_LINT: ${{ inputs.lint }}
+        run: |
+          cat > "$RUNNER_TEMP/cached-checkout.sh" <<'SH'
+          # cached_checkout <owner/repo> <ref> <path> <dest> [token]: <path> of <ref> into <dest>.
+          cached_checkout() {
+            local repo="$1" ref="$2" path="$3" dest="$4" token="${5:-}"
+            local dir="$RUNNER_TOOL_CACHE/argus-src/${repo//\//_}"
+            if [ ! -d "$dir/.git" ]; then
+              rm -rf "$dir" && mkdir -p "$dir"
+              git -C "$dir" init -q
+              git -C "$dir" remote add origin "https://github.com/$repo.git"
+            fi
+            # A job cancelled mid-fetch leaves its lock behind (one job at a time per runner).
+            rm -f "$dir/.git/shallow.lock" "$dir/.git/index.lock"
+            if [ -n "$token" ]; then
+              # Through the environment, not argv: the runners share one machine.
+              local basic
+              basic="$(printf 'x-access-token:%s' "$token" | base64 | tr -d '\n')"
+              echo "::add-mask::$basic"
+              export GIT_CONFIG_COUNT=1
+              export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+              export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic"
+            fi
+            local i rev=FETCH_HEAD
+            # A full commit SHA never changes: already in the clone, nothing to fetch.
+            if [[ "$ref" =~ ^[0-9a-f]{40}$ ]] && git -C "$dir" cat-file -e "$ref^{commit}" 2>/dev/null; then
+              rev="$ref"
+            else
+              for i in 1 2 3; do
+                git -C "$dir" fetch -q --depth=1 --no-tags origin "$ref" && break
+                [ "$i" = 3 ] && return 1
+                echo "Attempt $i failed: fetch $repo $ref" >&2
+                sleep $((i * 10))
+              done
+            fi
+            rm -rf "$dest" && mkdir -p "$dest"
+            git -C "$dir" archive "$rev" -- "$path" | tar -x -C "$dest"
+            echo "$repo $ref at $(git -C "$dir" rev-parse --short "$rev")"
+          }
+          SH
+          . "$RUNNER_TEMP/cached-checkout.sh"
+          cached_checkout terrabit-solutions/ci-agents "$AGENTS_REF" argus .ci-agents
+          # tb-odoo-lint (Python stdlib only) at a fixed commit, v1.5.0.
+          if [ "$WITH_LINT" = "true" ]; then
+            cached_checkout dhongu/terrabit-pre-commit-hooks 9aea6d5acb3560a6ab13e43ec7ee421dc76461ae \
+              terrabit_pre_commit_hooks .tb-lint
+          fi
+      # Odoo core (odoo/ only, to check the ORM API), from a copy kept in the runner's tool
+      # cache. actions/checkout cloned odoo/odoo on every run with blob:none and downloaded
+      # the blobs of odoo/ in one go at `git checkout`, a step it does not retry: a stall
+      # there failed the review (bitshop PR 3517, "curl 28 ... could not fetch from promisor
+      # remote"). The copy is a sparse partial clone too, but the blobs it got stay between
+      # runs, so a run fetches only what changed and a retry resumes. If GitHub stays
+      # unreachable, the copy's older commit is used; without any, Argus reviews without it.
+      - name: Odoo core from the runner's cache
+        id: odoo
+        continue-on-error: true
+        env:
+          ODOO_VERSION: ${{ inputs.odoo-version }}
+        run: |
+          src="$RUNNER_TOOL_CACHE/odoo-src/$ODOO_VERSION"
+          retry() {
+            for i in 1 2 3; do
+              "$@" && return 0
+              echo "Attempt $i failed: $*" >&2
+              sleep $((i * 15))
+            done
+            return 1
+          }
+          # A job cancelled mid-fetch leaves its lock behind (one job at a time per runner).
+          rm -f "$src/.git/shallow.lock" "$src/.git/index.lock"
+          if [ ! -d "$src/.git" ]; then
+            rm -rf "$src" && mkdir -p "$src"
+            git -C "$src" init -q
+            git -C "$src" remote add origin https://github.com/odoo/odoo.git
+            git -C "$src" config remote.origin.promisor true
+            git -C "$src" config remote.origin.partialclonefilter blob:none
+            git -C "$src" sparse-checkout set --cone odoo
+          fi
+          if retry git -C "$src" fetch -q --depth=1 --no-tags --filter=blob:none origin \
+              "+refs/heads/$ODOO_VERSION:refs/remotes/origin/$ODOO_VERSION"; then
+            # Fetches the missing blobs of odoo/ in one batch; the ones a stalled attempt got
+            # stay, so the next attempt only fetches the rest.
+            retry git -C "$src" checkout -q --force -B "$ODOO_VERSION" "origin/$ODOO_VERSION" || exit 1
+          elif git -C "$src" rev-parse -q --verify HEAD >/dev/null && [ -d "$src/odoo" ]; then
+            echo "::warning::GitHub unreachable: Odoo core from the cache's older commit."
+          else
+            exit 1
+          fi
+          rm -rf .odoo-src && mkdir .odoo-src && cp -r "$src/odoo" .odoo-src/
+          echo "Odoo core $ODOO_VERSION at $(git -C "$src" rev-parse --short HEAD)"
+      # The rules stay private, in terrabit-claude: the same app, installed on the organization,
+      # reads them for every suite, also one outside the organization.
+      - name: Rules token
+        id: rules
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: Iv23liGeN7tupqZ8jQoZ # Argus Terrabit, public Client ID
+          private-key: ${{ secrets.ARGUS_APP_PRIVATE_KEY }}
+          owner: terrabit-solutions
+          repositories: terrabit-claude
+          permission-contents: read
+      - name: Wait until the rules token sees terrabit-claude
+        env:
+          GH_TOKEN: ${{ steps.rules.outputs.token }}
+          REPO: terrabit-solutions/terrabit-claude
+        run: |
+          for i in 1 2 3 4 5 6 7 8; do
+            gh api "repos/$REPO" --silent 2>/dev/null && exit 0
+            echo "The new token does not see $REPO yet (404), retrying in $((i * 5))s."
+            sleep $((i * 5))
+          done
+          echo "::error::The app token still does not see $REPO after 3 minutes."
+          exit 1
+      - name: Checkout the shared Argus rules
+        env:
+          RULES_TOKEN: ${{ steps.rules.outputs.token }}
+        run: |
+          . "$RUNNER_TEMP/cached-checkout.sh"
+          cached_checkout terrabit-solutions/terrabit-claude main ci-agents/argus .argus-rules "$RULES_TOKEN"
+      # The suite's own rules, from its base branch: the PR cannot change them.
+      # Only one file is wanted (REVIEW.local.md), so no second checkout: the base commit is
+      # fetched into the workspace clone (a commit it nearly has already) and the file read from it.
+      - name: Read the suite's rules from the base branch
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$basic"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic"
+          rm -rf .argus-base && mkdir -p .argus-base/.github/argus
+          git fetch -q --depth=1 --no-tags --filter=blob:none origin "$BASE_SHA"
+          if git cat-file -e "$BASE_SHA:.github/argus/REVIEW.local.md" 2>/dev/null; then
+            git show "$BASE_SHA:.github/argus/REVIEW.local.md" > .argus-base/.github/argus/REVIEW.local.md
+          fi
+      - name: Prepare Codex's inputs
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          rm -rf .argus
+          cp -r .ci-agents/argus .argus
+          cp .argus-rules/ci-agents/argus/REVIEW.md .argus/REVIEW.md
+          if [ -f .argus-base/.github/argus/REVIEW.local.md ]; then
+            cp .argus-base/.github/argus/REVIEW.local.md .argus/REVIEW.local.md
+          fi
+          rm -rf .argus-base .argus-rules .ci-agents
+          chmod +x .argus/*.sh .argus/*.py
+          git ls-tree -r --name-only HEAD | grep -iE '\.(png|jpe?g|gif|pdf)$' > .argus/images.txt || true
+          # The PR's text and diff are read here, with the app token, so that Codex needs none.
+          gh pr view "$PR_NUMBER" --repo "$REPO" --json title,body > .argus/pr.json
+          gh pr diff "$PR_NUMBER" --repo "$REPO" > .argus/pr.diff
+          echo "$(wc -l < .argus/pr.diff) diff lines."
+      - name: Codex review (read-only)
+        id: codex
+        continue-on-error: true
+        env:
+          # The only secret Codex sees. Its default shell environment policy keeps *KEY*
+          # variables out of the commands it runs.
+          CODEX_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          CODEX_MODEL: ${{ inputs.codex-model }}
+          ODOO_VERSION: ${{ inputs.odoo-version }}
+          ODOO_CORE: ${{ steps.odoo.outcome == 'success' && 'available' || 'unavailable' }}
+        run: |
+          set -euo pipefail
+          root="/opt/codex/$CODEX_VERSION"
+          codex="$root/package/vendor/x86_64-unknown-linux-musl/bin/codex"
+          test -x "$codex" || { echo "::error::Codex $CODEX_VERSION is not installed on this runner ($codex)."; exit 1; }
+          # The AppArmor profile grants userns to this path: it must not be writable by us.
+          if [ -n "$(find /opt/codex -writable 2>/dev/null | head -1)" ]; then
+            echo "::error::/opt/codex is writable by $(id -un): a job could replace bwrap."; exit 1
+          fi
+          # Outside /tmp, or Codex refuses to create its helper binaries there.
+          export HOME="$RUNNER_TEMP/codex-home" CODEX_HOME="$RUNNER_TEMP/codex-state"
+          rm -rf "$HOME" "$CODEX_HOME"; mkdir -p "$HOME" "$CODEX_HOME"
+          out="$RUNNER_TEMP/codex-out.json"; rm -f "$out"
+          {
+            cat .argus/codex-prompt.md
+            echo
+            echo "VERSIUNE ODOO: $ODOO_VERSION"
+            echo "SURSE ODOO (.odoo-src/odoo): $ODOO_CORE"
+          } > "$RUNNER_TEMP/codex-prompt.md"
+          "$codex" exec -s read-only --skip-git-repo-check -m "$CODEX_MODEL" \
+            -c model_reasoning_effort=medium \
+            --output-schema .argus/codex-schema.json -o "$out" - < "$RUNNER_TEMP/codex-prompt.md"
+          test -s "$out"
+      - name: Post Codex's findings (no AI)
+        if: steps.codex.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 -I .argus/codex_post.py "$RUNNER_TEMP/codex-out.json"
+      # The job stays green when Codex fails (informative: a red job would hold back automerge),
+      # so say it in the run's annotations and summary instead of ending silently.
+      - name: Say so when Codex did not review
+        if: always() && steps.codex.outcome == 'failure'
+        run: |
+          echo "::warning title=argus / codex::Codex did not review this head: see the step 'Codex review (read-only)'."
+          echo "Codex did not review this head (step 'Codex review (read-only)' failed)." >> "$GITHUB_STEP_SUMMARY"
+      - name: Clean up Codex's state
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/codex-home" "$RUNNER_TEMP/codex-state" "$RUNNER_TEMP/codex-out.json" "$RUNNER_TEMP/codex-prompt.md"
