@@ -4,7 +4,8 @@ name: automerge
 # and clean (mentor-ok), nothing running on its branch, every run on its head passed, no wip,
 # needs-pacioli or no-merge. Called by .github/workflows/automerge.yml of each suite, after each
 # of its PR workflows ends and when a label is added. No AI: automerge/decide.py reads the PR's
-# state and merges with the Argus app, pinned to the commit it checked.
+# state and merges with the Argus app, pinned to the commit it checked. Then automerge/notify.py
+# tells the person in charge of the bug (assignee of the linked issue) when a PR needs them.
 
 on:
   workflow_call:
@@ -23,6 +24,12 @@ on:
         description: merge, squash or rebase, as the suite merges by hand.
         type: string
         default: merge
+      notify-user:
+        description: >-
+          GitHub login told when a PR needs a person and its bug has no assignee or author to tell
+          (automerge/notify.py). The person in charge is the bug's assignee.
+        type: string
+        default: dhongu
     secrets:
       ARGUS_APP_ID:
         required: false
@@ -91,3 +98,14 @@ jobs:
           REPO: ${{ github.repository }}
           NUMBERS: ${{ steps.prs.outputs.numbers }}
         run: python3 -I .ci-agents/automerge/decide.py "$REPO" $NUMBERS
+      # Never stops a merge nor fails the run: a missed notice shows in the next run's summary.
+      - name: Tell the person in charge
+        if: ${{ !cancelled() && steps.prs.outputs.numbers != '' }}
+        continue-on-error: true
+        env:
+          READ_TOKEN: ${{ github.token }}
+          NOTIFY_TOKEN: ${{ steps.app.outputs.token }}
+          FALLBACK_USER: ${{ inputs.notify-user }}
+          REPO: ${{ github.repository }}
+          NUMBERS: ${{ steps.prs.outputs.numbers }}
+        run: python3 -I .ci-agents/automerge/notify.py "$REPO" $NUMBERS
