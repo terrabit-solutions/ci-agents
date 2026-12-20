@@ -2,8 +2,8 @@ name: codex-runner-check
 
 # Can the org's VPS runners host a Codex review job next to Argus? No AI, no API key, no
 # secrets: it reports what openai/codex-action and Codex's Linux sandbox need, and runs the
-# pinned Codex CLI's own sandbox on a few commands. Nothing is installed on the runner: the
-# Codex package goes to the tool cache (as Bun for Argus) and runs from $RUNNER_TEMP.
+# Codex CLI's own sandbox on a few commands. Codex is not installed by the job: it must
+# already be in /opt/codex/<version> (root-owned, with the AppArmor profile codex-bwrap).
 # The org's runner group does not serve public repositories, so this repository cannot run it
 # itself: a private suite calls it (workflow_call), e.g. from a short-lived branch.
 
@@ -28,9 +28,9 @@ jobs:
     runs-on: ${{ matrix.labels }}
     timeout-minutes: 10
     env:
-      # 0.172.0, the npm package @openai/codex@0.172.0-linux-x64; it bundles bwrap.
+      # Installed by root in /opt/codex/<version> (SHA-256 checked there); it bundles bwrap,
+      # and the AppArmor profile codex-bwrap gives userns to that path only.
       CODEX_VERSION: 0.172.0
-      CODEX_TGZ_SHA256: 48a5ee5dba98c7745a48b8d72af84f91880fec5856269627328fd564f60d41a7
     steps:
       - name: Runner
         run: |
@@ -85,20 +85,20 @@ jobs:
           fi
           command -v bwrap >/dev/null && ls -l "$(command -v bwrap)" || echo "system bwrap: none (Codex bundles its own)"
 
-      - name: Fetch the pinned Codex CLI
+      - name: Locate the Codex CLI (installed by root in /opt/codex)
         id: codex
         run: |
           set -euo pipefail
-          tgz="$RUNNER_TOOL_CACHE/codex/codex-${CODEX_VERSION}-linux-x64.tgz"
-          mkdir -p "$(dirname "$tgz")"
-          if ! echo "$CODEX_TGZ_SHA256  $tgz" | sha256sum -c --status - 2>/dev/null; then
-            curl -sSfL --retry 3 -o "$tgz" \
-              "https://registry.npmjs.org/@openai/codex/-/codex-${CODEX_VERSION}-linux-x64.tgz"
-            echo "$CODEX_TGZ_SHA256  $tgz" | sha256sum -c -
+          root="/opt/codex/${CODEX_VERSION}"
+          bin="$root/package/vendor/x86_64-unknown-linux-musl/bin/codex"
+          bwrap="$root/package/vendor/x86_64-unknown-linux-musl/codex-resources/bwrap"
+          test -x "$bin" || { echo "::error::$bin missing: Codex ${CODEX_VERSION} is not installed on this runner (ticket #10182)"; exit 1; }
+          # The AppArmor profile codex-bwrap grants userns by path: the tree must be root-owned
+          # and not writable by the runner user, or a job could swap bwrap and inherit the grant.
+          stat -c '%U:%G %a %n' /opt/codex "$root" "$bin" "$bwrap"
+          if [ -n "$(find /opt/codex -writable 2>/dev/null | head -1)" ]; then
+            echo "::error::/opt/codex is writable by $(id -un): a job could replace bwrap"; exit 1
           fi
-          dir="$RUNNER_TEMP/codex"; mkdir -p "$dir"
-          tar -xzf "$tgz" -C "$dir"
-          bin="$dir/package/vendor/x86_64-unknown-linux-musl/bin/codex"
           "$bin" --version
           echo "bin=$bin" >> "$GITHUB_OUTPUT"
 
@@ -108,6 +108,8 @@ jobs:
         run: |
           # An empty HOME: no config, no login. Each probe states what a safe result is.
           export HOME="$RUNNER_TEMP/codex-home"; mkdir -p "$HOME"
+          # Outside /tmp, or Codex refuses to create its helper binaries there.
+          export CODEX_HOME="$RUNNER_TEMP/codex-state"; mkdir -p "$CODEX_HOME"
           probe() {  # probe <want: pass|fail> <label> <command...>
             want=$1 label=$2; shift 2
             # shellcheck disable=SC2086  # EXTRA is empty or one flag and its value
