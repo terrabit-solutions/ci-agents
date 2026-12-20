@@ -127,5 +127,58 @@ class TestRiskGaps(unittest.TestCase):
         self.check([self.code("+    r = self.sudo()", "mod_a/models/i18n/evil.py"), TEST], "high", "drepturi")
 
 
+class TestRiskControllersAndTests(unittest.TestCase):
+    """A public route and a weakened test must never be rated low."""
+
+    check = TestRisk.check
+
+    def test_controller_is_high(self):
+        for line in ('+    @http.route("/x", type="json", auth="public")', '+    @http.route("/x", auth="none", csrf=False)',
+                     "+    x = 1"):
+            code = f("mod_a/controllers/main.py", 1, 0, "@@ -1 +1 @@\n" + line)
+            self.check([code, TEST], "high", "allowlist")
+
+    def test_assertion_removed_from_existing_test_is_high(self):
+        weakened = f("mod_a/tests/test_a.py", 0, 1, "@@ -5,1 +5,0 @@\n-        self.assertEqual(x, 1)")
+        self.check([CODE, weakened, TEST], "high", "linii șterse")
+
+    def test_assertion_changed_in_existing_test_is_high(self):
+        changed = f("mod_a/tests/test_a.py", 1, 1, "@@ -5 +5 @@\n-        self.assertEqual(x, 1)\n+        self.assertEqual(x, 2)")
+        self.check([CODE, changed], "high", "linii șterse")
+
+    def test_deleted_line_in_test_helper_is_high(self):
+        helper = f("mod_a/tests/common.py", 0, 1, "@@ -3 +3,0 @@\n-        cls.company.country_id = cls.ro")
+        self.check([CODE, helper, TEST], "high", "linii șterse")
+
+    def test_removed_or_renamed_test_is_high(self):
+        self.check([CODE, TEST, f("mod_a/tests/test_old.py", 0, 20, "@@\n-x = 1", "removed")], "high", "test șters")
+        moved = dict(f("mod_a/tests/test_b.py", 0, 0, None, "renamed"), previous_filename="mod_a/tests/test_a.py")
+        self.check([CODE, TEST, moved], "high", "redenumit")
+
+    def test_unreadable_test_patch_is_high(self):
+        self.check([CODE, f("mod_a/tests/test_a.py", 900, 0, None, "added")], "high", "nu se poate citi")
+
+    def test_added_skip_is_high(self):
+        for line in ("+    @unittest.skip('later')", "+        self.skipTest('x')", "+    @expectedFailure", "+        return"):
+            skipped = f("mod_a/tests/test_a.py", 1, 0, "@@ -4 +4,1 @@\n" + line)
+            self.check([CODE, skipped], "high", "dezactivat")
+
+    def test_new_test_file_is_low(self):
+        init = f("mod_a/tests/__init__.py", 1, 0, "@@ -1 +1,2 @@\n+from . import test_repro_1")
+        self.check([MANIFEST, CODE, init, TEST, *DOCS], "low")
+
+    def test_extended_existing_test_is_low(self):
+        extended = f("mod_a/tests/test_a.py", 3, 0, "@@ -9 +9,3 @@\n+    def test_y(self):\n+        self.assertTrue(1)\n+        return_value = 1")
+        self.check([CODE, extended], "low")
+
+    def test_only_test_init_touched_is_high(self):
+        init = f("mod_a/tests/__init__.py", 1, 0, "@@ -1 +1,2 @@\n+from . import test_a")
+        self.check([CODE, init], "high", "niciun test")
+
+    def test_wizard_and_report_stay_low(self):
+        for path in ("mod_a/wizard/w.py", "mod_a/report/r.py"):
+            self.check([f(path, 1, 0, "@@ -1 +1 @@\n+    x = 1"), TEST], "low")
+
+
 if __name__ == "__main__":
     unittest.main()

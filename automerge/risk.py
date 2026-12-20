@@ -10,14 +10,20 @@ Reguli (risk-low):
 - schimbă codul unui singur modul (primul director al căii);
 - modulul nu e unul sensibil (contabilitate, stoc valorizat, plăți, declarații, localizare RO);
 - nu atinge `security/`, `migrations/`, `__manifest__.py` altfel decât la `version`;
-- codul schimbat e doar `.py` din `models/`, `controllers/`, `wizard/`, `report/` (allowlist: XML, CSV,
-  JS, hook-uri și orice alt tip de fișier fac PR-ul `risk-high`); fără fișiere șterse sau redenumite
-  în afara documentației și testelor;
+- codul schimbat e doar `.py` din `models/`, `wizard/`, `report/` (allowlist: XML, CSV, JS, hook-uri,
+  `controllers/` și orice alt tip de fișier fac PR-ul `risk-high`); fără fișiere șterse sau redenumite
+  în afara documentației și testelor. `controllers/` nu e în allowlist: o rută HTTP e expusă din afară
+  (`auth="public"`, `auth="none"`, `csrf=False`), iar chiar o reparație mică în ea schimbă ce vede un
+  vizitator neautentificat; un tipar pe linii ar scăpa decoratorii scriși pe mai multe rânduri;
 - liniile adăugate în cod nu conțin SQL brut, `sudo`/`with_user`/`SUPERUSER_ID`, `commit`,
   `_auto_init`, `ir.rule`, `unlink`, `eval`/`exec`, rețea sau procese, modele financiare sau de
   sistem, nici câmp nou (`fields.`) sau model nou (`_name =`); liniile șterse nu scot verificări de
   acces sau validări (`has_group`, `check_access`, `raise`, `constrains`, `groups=`, ...);
-- schimbă cel puțin un fișier de test (`tests/test_*.py`);
+- testele nu se slăbesc: niciun fișier din `tests/` nu e șters, redenumit sau ilizibil, nu pierde
+  nicio linie (o aserțiune modificată e o linie ștearsă plus una adăugată) și nu primește `skip`,
+  `expectedFailure` sau un `return` gol; testul și reparația vin de la același agent, deci un test
+  existent se poate doar extinde;
+- cel puțin un test (`tests/test_*.py`) e nou sau extins cu linii adăugate;
 - cel mult MAX_CODE_FILES fișiere de cod și MAX_CODE_LINES linii de cod schimbate
   (testele, documentația și fișierele generate nu se numără).
 
@@ -67,12 +73,15 @@ REMOVED_GUARD = re.compile(
     r"groups\s*=|\bif\b.*\b(user|uid|group)\b"
 )
 # Codul care poate rămâne risk-low: doar Python din aceste directoare ale modulului.
-CODE_PATH = re.compile(r"^[^/]+/(models|controllers|wizards?|reports?)/([^/]+/)*[^/]+\.py$|^[^/]+/__init__\.py$")
+# `controllers/` lipsește intenționat: rutele HTTP sunt expuse din afară (auth="public"/"none", csrf=False).
+CODE_PATH = re.compile(r"^[^/]+/(models|wizards?|reports?)/([^/]+/)*[^/]+\.py$|^[^/]+/__init__\.py$")
 DOC_PATH = re.compile(
     r"^([^/]+/)?README\.(rst|md)$|^[^/]+/(readme/|static/description/|i18n/)|^[^/]+/FISA_CONSULTANT\.md$|"
     r"^[^/]+/.*\.pot?$"
 )
 TEST_PATH = re.compile(r"^[^/]+/tests/")
+# Linii adăugate într-un test care îl dezactivează fără să șteargă nimic.
+WEAKENED_TEST_LINE = re.compile(r"\bskip(If|Unless|Test)?\b|expectedFailure|^\s*return\s*$")
 SENSITIVE_PATH = re.compile(r"(^|/)(security|migrations)/")
 
 
@@ -136,15 +145,28 @@ def classify(files: list[dict]) -> tuple[str, list[str]]:
         if SENSITIVE_PATH.search(path):
             reasons.append(f"{path}: securitate sau migrare")
         if TEST_PATH.search(path):
-            if re.search(r"tests/test_[^/]+\.py$", path):
-                has_test = True
+            # Testul și reparația vin de la același agent: un test existent se poate doar extinde.
+            if status == "removed":
+                reasons.append(f"{path}: fișier de test șters")
+            elif status == "renamed" or previous:
+                reasons.append(f"{path}: fișier de test redenumit sau mutat")
+            elif patch is None:
+                reasons.append(f"{path}: diff de test prea mare sau binar, nu se poate citi")
+            else:
+                lines = [line for line in patch.splitlines() if line[:1] in "+-" and line[:3] not in ("+++", "---")]
+                if item.get("deletions", 0) or any(line.startswith("-") for line in lines):
+                    reasons.append(f"{path}: test existent cu linii șterse sau modificate (poate slăbi o aserțiune)")
+                elif any(line.startswith("+") and WEAKENED_TEST_LINE.search(line[1:]) for line in lines):
+                    reasons.append(f"{path}: test dezactivat (skip, expectedFailure sau return)")
+                elif re.search(r"tests/test_[^/]+\.py$", path) and (status == "added" or item.get("additions", 0)):
+                    has_test = True
             continue
         code_files += 1
         code_lines += item.get("additions", 0) + item.get("deletions", 0)
         if status == "removed":
             reasons.append(f"{path}: fișier de cod șters")
         if not CODE_PATH.search(path):
-            reasons.append(f"{path}: tip de fișier sau director în afara allowlist-ului (doar .py din models, controllers, wizard, report)")
+            reasons.append(f"{path}: tip de fișier sau director în afara allowlist-ului (doar .py din models, wizard, report)")
             continue
         if patch is None:
             reasons.append(f"{path}: diff prea mare sau binar, nu se poate citi")
@@ -167,7 +189,7 @@ def classify(files: list[dict]) -> tuple[str, list[str]]:
     if code_files == 0:
         reasons.append("nu schimbă cod, doar teste sau documentație")
     if not has_test:
-        reasons.append("nu schimbă niciun test")
+        reasons.append("nu adaugă și nu extinde niciun test")
     if code_files > MAX_CODE_FILES:
         reasons.append(f"{code_files} fișiere de cod (maxim {MAX_CODE_FILES})")
     if code_lines > MAX_CODE_LINES:
