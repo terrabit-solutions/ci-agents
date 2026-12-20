@@ -79,7 +79,8 @@ def main() -> int:
         print(f"::warning::Codex's answer is unusable ({exc}): nothing posted.")
         return 0
     seen = bot_comments(repo, pr)
-    posted = skipped = refused = 0
+    posted = skipped = 0
+    refused: list[dict] = []
     for f in findings:
         if any(p == f["path"] and abs(n - f["line"]) <= NEAR for p, n in seen):
             skipped += 1
@@ -92,14 +93,19 @@ def main() -> int:
         )
         print(res.stdout.strip() or res.stderr.strip())
         if res.returncode:
-            refused += 1
+            refused.append(f)
         else:
             posted += 1
     summary = (
         f"[Codex] {data['summary'].strip()}\n\n"
         f"Constatări: {len(findings)} (comentate {posted}, deja semnalate de Argus {skipped}, "
-        f"refuzate {refused}). Pilot informativ: nu schimbă verdictul lui Argus."
+        f"fără ancoră pe o linie adăugată {len(refused)}). Pilot informativ: nu schimbă verdictul lui Argus."
     )
+    if refused:
+        # Not lost: inline.py refused to anchor them, so they go in the summary.
+        summary += "\n\nConstatări care nu au putut fi puse pe o linie a PR-ului:\n" + "\n".join(
+            f"- [{SEVERITIES[f['sev']]}] `{f['path']}:{f['line']}`: {f['body']}" for f in refused
+        )
     res = subprocess.run([".argus/comment.sh", summary], capture_output=True, text=True, check=False)
     if res.returncode:
         print(f"::warning::The summary was not posted: {res.stderr.strip()}")
