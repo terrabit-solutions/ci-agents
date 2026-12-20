@@ -10,6 +10,11 @@ Fără AI: decide doar din starea PR-ului pe GitHub. PR-ul se unește dacă, pe 
 - nu mai rulează nimic pe ramura PR-ului, iar toate rulările de pe ultimul commit au trecut;
 - GitHub îl dă ca unibil fără conflicte.
 
+Cu AUTO_RISK_LOW=1 (oprit implicit), un `[FIX]` al lui Hefaistos fără eticheta `automerge` se
+unește totuși când clasificatorul (risk.py) îl dă `low` pe diff-ul de acum: aceleași condiții,
+dar `wip` și draft nu-l mai opresc. Un PR draft sau cu `wip` e întâi pus Ready și i se scoate
+`wip`; se unește la rularea următoare, după ce rulează din nou verificările pe Ready.
+
 Citirile se fac cu GITHUB_TOKEN (READ_TOKEN), merge-ul cu tokenul aplicației Argus (MERGE_TOKEN),
 legat de commit-ul verificat, ca un push venit între timp să nu fie unit nevăzut.
 
@@ -24,9 +29,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import risk  # noqa: E402
+
 API = "https://api.github.com"
 ARGUS = "argus-terrabit[bot]"
 MENTOR = "mentor-terrabit[bot]"
+HEFAISTOS = "hefaistos-terrabit[bot]"
 STOP = {"wip", "needs-pacioli", "no-merge"}
 PASSED = {"success", "skipped", "neutral"}
 
@@ -57,17 +66,29 @@ def is_automerge(run: dict) -> bool:
     return str(run["id"]) == os.environ.get("GITHUB_RUN_ID") or run.get("path", "").endswith("/automerge.yml")
 
 
-def why_not(repo: str, number: int, read: str) -> tuple[str | None, dict]:
+def auto_candidate(pr: dict) -> bool:
+    """A repair by Hefaistos that may be merged on its risk alone (never a bare [REPRO])."""
+    return pr["user"]["login"] == HEFAISTOS and "[FIX]" in pr["title"]
+
+
+def why_not(repo: str, number: int, read: str, auto: bool = False) -> tuple[str | None, dict]:
     pr = api("GET", f"/repos/{repo}/pulls/{number}", read)
     labels = {lab["name"].lower() for lab in pr["labels"]}
+    pr["_by_risk"] = False
     if pr["state"] != "open":
         return "nu e deschis", pr
     if "automerge" not in labels:
-        return "n-are eticheta automerge", pr
-    if pr["draft"]:
+        if not (auto and auto_candidate(pr)):
+            return "n-are eticheta automerge", pr
+        level, reasons = risk.classify(risk.pr_files(repo, number, read))
+        if level != "low":
+            return "n-are automerge și riscul nu e mic: " + "; ".join(reasons[:3]), pr
+        pr["_by_risk"] = True
+    stop = STOP - {"wip"} if pr["_by_risk"] else STOP
+    if pr["draft"] and not pr["_by_risk"]:
         return "e draft", pr
-    if labels & STOP:
-        return "are " + ", ".join(sorted(labels & STOP)), pr
+    if labels & stop:
+        return "are " + ", ".join(sorted(labels & stop)), pr
     if "argus-ok" not in labels:
         return "n-are argus-ok", pr
     if "mentor-ok" not in labels and "mentor-skip" not in labels:
@@ -104,7 +125,9 @@ def why_not(repo: str, number: int, read: str) -> tuple[str | None, dict]:
             return f"{run['name']} s-a terminat cu {run['conclusion']} ({run['id']})", pr
 
     # GitHub computes mergeability lazily: read it again once it is known.
+    by_risk = pr["_by_risk"]
     pr = api("GET", f"/repos/{repo}/pulls/{number}", read)
+    pr["_by_risk"] = by_risk
     if pr["head"]["sha"] != head:
         return "a apărut un commit nou", pr
     if pr.get("mergeable") is not True:
@@ -112,24 +135,51 @@ def why_not(repo: str, number: int, read: str) -> tuple[str | None, dict]:
     return None, pr
 
 
+def ready(repo: str, pr: dict, token: str) -> str:
+    """Take a repair judged low-risk out of draft and `wip`; the next run merges it."""
+    number = pr["number"]
+    try:
+        if pr["draft"]:
+            answer = api("POST", "/graphql", token, {
+                "query": "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) "
+                         "{ clientMutationId } }",
+                "variables": {"id": pr["node_id"]}})
+            if answer.get("errors"):
+                return f"n-am putut să-l pun Ready ({answer['errors'][0].get('message', '?')[:120]})."
+        if any(lab["name"].lower() == "wip" for lab in pr["labels"]):
+            api("DELETE", f"/repos/{repo}/issues/{number}/labels/wip", token)
+        api("POST", f"/repos/{repo}/issues/{number}/comments", token, {"body": (
+            "Risc mic (`risk.py`), Argus și Mentor curați, verificările trecute: scot `wip` și îl pun "
+            "Ready. Se unește la rularea următoare, după verificările de pe Ready. `no-merge` îl oprește.")})
+    except urllib.error.HTTPError as err:
+        return f"n-am putut să-l pun Ready ({err.code})."
+    return "risc mic: scos din draft și `wip`, se unește la rularea următoare."
+
+
 def main() -> None:
     repo, numbers = sys.argv[1], sys.argv[2:]
     read, merge = os.environ["READ_TOKEN"], os.environ["MERGE_TOKEN"]
     method = os.environ.get("MERGE_METHOD", "merge")
+    auto = os.environ.get("AUTO_RISK_LOW") == "1"
     lines = []
     for number in dict.fromkeys(int(n) for n in numbers):
-        reason, pr = why_not(repo, number, read)
+        reason, pr = why_not(repo, number, read, auto)
         if reason:
             lines.append(f"- #{number}: nu se unește, {reason}.")
             continue
         head = pr["head"]["sha"]
+        if pr["_by_risk"] and (pr["draft"] or any(lab["name"].lower() == "wip" for lab in pr["labels"])):
+            lines.append(f"- #{number}: {ready(repo, pr, merge)}")
+            continue
         try:
             api("PUT", f"/repos/{repo}/pulls/{number}/merge", merge, {"merge_method": method, "sha": head})
         except urllib.error.HTTPError as err:
             lines.append(f"- #{number}: GitHub a refuzat merge-ul ({err.code}: {err.read().decode()[:200]}).")
             continue
+        why = ("riscul diff-ului e mic (`risk.py`), fără eticheta `automerge`" if pr["_by_risk"]
+               else "eticheta `automerge`")
         api("POST", f"/repos/{repo}/issues/{number}/comments", merge, {"body": (
-            f"Merge automat pe `{head[:9]}`: eticheta `automerge`, review Argus curat, fișa și capturile "
+            f"Merge automat pe `{head[:9]}`: {why}, review Argus curat, fișa și capturile "
             "Mentor curate, toate verificările trecute. Eticheta `no-merge` îl oprește pe un PR viitor.")})
         lines.append(f"- #{number}: unit pe {head[:9]}.")
     text = "## Merge automat\n\n" + ("\n".join(lines) or "Niciun PR de verificat.") + "\n"
