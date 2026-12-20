@@ -37,6 +37,13 @@ on:
           other branch needs the `automerge` label.
         type: string
         default: "19.0"
+      required-runs:
+        description: >-
+          Comma separated names of the workflows that must have a run on the PR's head before it
+          merges (a head with no run at all does not pass). A name the repository has no workflow
+          for is not required. Empty: none required.
+        type: string
+        default: tests
       notify-user:
         description: >-
           GitHub login told when a PR needs a person and its bug has no assignee or author to tell
@@ -122,6 +129,7 @@ jobs:
           MERGE_METHOD: ${{ inputs.merge-method }}
           AUTO_RISK_LOW: ${{ inputs.auto-risk-low && '1' || '' }}
           AUTO_RISK_BASE: ${{ inputs.risk-base }}
+          REQUIRED_RUNS: ${{ inputs.required-runs }}
           REPO: ${{ github.repository }}
           NUMBERS: ${{ steps.prs.outputs.numbers }}
         run: python3 -I .ci-agents/automerge/decide.py "$REPO" $NUMBERS
