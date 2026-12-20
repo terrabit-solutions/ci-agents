@@ -24,10 +24,10 @@ LOW = [
 HIGH = [dict(LOW[1], patch="+    self.env.cr.execute('x')")] + LOW[2:]
 
 
-def make_pr(labels=("argus-ok", "mentor-ok", "wip"), draft=True, user=decide.HEFAISTOS, title="[19.0][FIX] m: x"):
+def make_pr(labels=("argus-ok", "mentor-ok", "wip"), draft=True, user=decide.HEFAISTOS, title="[19.0][FIX] m: x", base="19.0"):
     return {"number": 7, "node_id": "PR_1", "state": "open", "draft": draft, "title": title,
             "user": {"login": user}, "labels": [{"name": n} for n in labels], "mergeable": True,
-            "mergeable_state": "clean", "_mentor_pending": False, "head": {"sha": HEAD, "ref": "19.0-repro-1"}}
+            "mergeable_state": "clean", "_mentor_pending": False, "head": {"sha": HEAD, "ref": "19.0-repro-1"}, "base": {"ref": base}}
 
 
 def world(pr, files=LOW):
@@ -81,6 +81,21 @@ class TestRiskPath(unittest.TestCase):
         reason, pr = judge(make_pr(), HIGH)
         self.assertIn("riscul nu e mic", reason)
         self.assertFalse(pr["_by_risk"])
+
+    def test_other_target_branch_waits_for_a_label(self):
+        for base in ("main", "staging", "18.0"):
+            reason, pr = judge(make_pr(base=base))
+            self.assertIn("ținta", reason)
+            self.assertFalse(pr["_by_risk"])
+
+    def test_target_branch_can_be_set(self):
+        with mock.patch.dict("os.environ", {"AUTO_RISK_BASE": "20.0"}):
+            self.assertIn("ținta", judge(make_pr())[0])
+            self.assertIsNone(judge(make_pr(base="20.0"))[0])
+
+    def test_labelled_automerge_is_not_tied_to_the_target(self):
+        reason, _ = judge(make_pr(("automerge", "argus-ok", "mentor-ok"), draft=False, base="staging"))
+        self.assertIsNone(reason)
 
     def test_not_a_repair_of_hefaistos(self):
         self.assertEqual(judge(make_pr(user="ana"))[0], "n-are eticheta automerge")

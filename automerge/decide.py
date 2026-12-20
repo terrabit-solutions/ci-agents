@@ -12,7 +12,8 @@ Fără AI: decide doar din starea PR-ului pe GitHub. PR-ul se unește dacă, pe 
 
 Cu AUTO_RISK_LOW=1 (oprit implicit), un `[FIX]` al lui Hefaistos fără eticheta `automerge` se
 unește totuși când clasificatorul (risk.py) îl dă `low` pe diff-ul de acum: aceleași condiții,
-dar `wip` și draft nu-l mai opresc. Un PR draft sau cu `wip` e întâi pus Ready și i se scoate
+dar `wip` și draft nu-l mai opresc. Doar un PR cu ținta AUTO_RISK_BASE (implicit `19.0`) intră pe
+această cale: un `[FIX]` spre `staging` sau `main` așteaptă eticheta `automerge`. Un PR draft sau cu `wip` e întâi pus Ready și i se scoate
 `wip`, chiar dacă n-are încă `mentor-ok` (Mentor nu rulează pe draft: Ready îl pornește pe el, iar
 `mentor-ok` îl aduce); se unește la o rulare următoare, când toate condițiile sunt îndeplinite.
 
@@ -81,6 +82,9 @@ def why_not(repo: str, number: int, read: str, auto: bool = False) -> tuple[str 
     if "automerge" not in labels:
         if not (auto and auto_candidate(pr)):
             return "n-are eticheta automerge", pr
+        base = os.environ.get("AUTO_RISK_BASE") or "19.0"
+        if pr["base"]["ref"] != base:
+            return f"n-are automerge și ținta e `{pr['base']['ref']}`, nu `{base}`", pr
         level, reasons = risk.classify(risk.pr_files(repo, number, read))
         if level != "low":
             return "n-are automerge și riscul nu e mic: " + "; ".join(reasons[:3]), pr
