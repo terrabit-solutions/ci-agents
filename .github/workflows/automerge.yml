@@ -71,9 +71,14 @@ jobs:
       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
        github.event.workflow_run.head_repository.full_name == github.repository) ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    # With auto-risk-low, one run at a time in the whole repository: the daily cap on merges on
+    # risk is counted from the merges already made, so two PRs checked at once could pass it.
+    # Without it, one run at a time per branch. `queue: max` keeps every waiting run (FIFO, up to
+    # 100) instead of the newest one cancelling the one before it, which here is another PR's.
     concurrency:
-      group: automerge-${{ github.event.workflow_run.head_branch || github.head_ref }}
+      group: automerge-${{ inputs.auto-risk-low && github.repository || github.event.workflow_run.head_branch || github.head_ref }}
       cancel-in-progress: false
+      queue: max
     runs-on: ${{ fromJSON(inputs.runs-on || '["self-hosted", "linux", "agents"]') }}
     timeout-minutes: 10
     permissions:
