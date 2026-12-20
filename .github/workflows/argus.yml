@@ -1053,6 +1053,13 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 -I .argus/codex_post.py "$RUNNER_TEMP/codex-out.json"
+      # The job stays green when Codex fails (informative: a red job would hold back automerge),
+      # so say it in the run's annotations and summary instead of ending silently.
+      - name: Say so when Codex did not review
+        if: always() && steps.codex.outcome == 'failure'
+        run: |
+          echo "::warning title=argus / codex::Codex did not review this head: see the step 'Codex review (read-only)'."
+          echo "Codex did not review this head (step 'Codex review (read-only)' failed)." >> "$GITHUB_STEP_SUMMARY"
       - name: Clean up Codex's state
         if: always()
         run: rm -rf "$RUNNER_TEMP/codex-home" "$RUNNER_TEMP/codex-state" "$RUNNER_TEMP/codex-out.json" "$RUNNER_TEMP/codex-prompt.md"
