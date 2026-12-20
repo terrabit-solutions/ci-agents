@@ -24,6 +24,13 @@ on:
         description: merge, squash or rebase, as the suite merges by hand.
         type: string
         default: merge
+      auto-risk-low:
+        description: >-
+          Merge a [FIX] by Hefaistos with no `automerge` label when automerge/risk.py rates its
+          diff low (one non-sensitive module, small, with a test); `wip` and draft do not stop
+          it. Everything else in the list above still applies. Off by default.
+        type: boolean
+        default: false
       notify-user:
         description: >-
           GitHub login told when a PR needs a person and its bug has no assignee or author to tell
@@ -89,12 +96,25 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
           permission-pull-requests: write
+      # Makes the risk of each PR visible as a label (risk-low / risk-high); decide.py does not
+      # read it, it classifies the diff again at the moment of the decision.
+      - name: Label the risk
+        if: ${{ inputs.auto-risk-low && steps.prs.outputs.numbers != '' }}
+        continue-on-error: true
+        env:
+          READ_TOKEN: ${{ github.token }}
+          LABEL_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          NUMBERS: ${{ steps.prs.outputs.numbers }}
+        run: |
+          for n in $NUMBERS; do python3 -I .ci-agents/automerge/risk.py "$REPO" "$n" --apply; done
       - name: Merge what is ready
         if: steps.prs.outputs.numbers != ''
         env:
           READ_TOKEN: ${{ github.token }}
           MERGE_TOKEN: ${{ steps.app.outputs.token }}
           MERGE_METHOD: ${{ inputs.merge-method }}
+          AUTO_RISK_LOW: ${{ inputs.auto-risk-low && '1' || '' }}
           REPO: ${{ github.repository }}
           NUMBERS: ${{ steps.prs.outputs.numbers }}
         run: python3 -I .ci-agents/automerge/decide.py "$REPO" $NUMBERS
