@@ -27,7 +27,7 @@ HIGH = [dict(LOW[1], patch="+    self.env.cr.execute('x')")] + LOW[2:]
 def make_pr(labels=("argus-ok", "mentor-ok", "wip"), draft=True, user=decide.HEFAISTOS, title="[19.0][FIX] m: x"):
     return {"number": 7, "node_id": "PR_1", "state": "open", "draft": draft, "title": title,
             "user": {"login": user}, "labels": [{"name": n} for n in labels], "mergeable": True,
-            "mergeable_state": "clean", "head": {"sha": HEAD, "ref": "19.0-repro-1"}}
+            "mergeable_state": "clean", "_mentor_pending": False, "head": {"sha": HEAD, "ref": "19.0-repro-1"}}
 
 
 def world(pr, files=LOW):
@@ -93,9 +93,21 @@ class TestRiskPath(unittest.TestCase):
             reason, _ = judge(make_pr(("argus-ok", "mentor-ok", label)))
             self.assertIn(label, reason)
 
-    def test_still_needs_argus_and_mentor(self):
+    def test_still_needs_argus(self):
         self.assertEqual(judge(make_pr(("wip", "mentor-ok")))[0], "n-are argus-ok")
-        self.assertEqual(judge(make_pr(("wip", "argus-ok")))[0], "n-are mentor-ok")
+
+    def test_draft_without_mentor_is_promoted_so_mentor_can_run(self):
+        reason, pr = judge(make_pr(("wip", "argus-ok")))
+        self.assertIsNone(reason)
+        self.assertTrue(pr["_by_risk"] and pr["_mentor_pending"])
+
+    def test_ready_without_mentor_waits_for_it(self):
+        reason, _ = judge(make_pr(("argus-ok",), draft=False))
+        self.assertEqual(reason, "n-are mentor-ok")
+
+    def test_labelled_automerge_still_needs_mentor_on_a_draft_free_pr(self):
+        reason, _ = judge(make_pr(("automerge", "argus-ok"), draft=False), auto=False)
+        self.assertEqual(reason, "n-are mentor-ok")
 
     def test_labelled_automerge_keeps_the_old_rules(self):
         reason, _ = judge(make_pr(("automerge", "argus-ok", "mentor-ok", "wip"), draft=False), auto=False)
@@ -128,6 +140,11 @@ class TestReady(unittest.TestCase):
         text, calls = self.go({"errors": [{"message": "nope"}]})
         self.assertEqual([c[1] for c in calls], ["/graphql"])
         self.assertIn("n-am putut", text)
+
+    def test_mentor_pending_says_so(self):
+        pr = dict(make_pr(), _mentor_pending=True)
+        text, calls = self.go({"data": {}}, pr)
+        self.assertIn("pornește Mentor", text)
 
     def test_only_wip(self):
         _, calls = self.go(pr=make_pr(draft=False))
