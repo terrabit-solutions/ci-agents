@@ -229,9 +229,9 @@ class TestGuards(unittest.TestCase):
     def labelled(self, **kw):
         return make_pr(("automerge", "argus-ok", "mentor-ok"), draft=False, **kw)
 
-    def no_run(self, workflows):
+    def no_run(self, workflows, files=LOW):
         """why_not on a head with no run, in a repository with the given workflows."""
-        patches = world(self.labelled())
+        patches = world(self.labelled(), files)
         for p in patches:
             p.start()
         try:
@@ -245,6 +245,19 @@ class TestGuards(unittest.TestCase):
 
     def test_no_run_at_all_does_not_pass(self):
         self.assertEqual(self.no_run(["Tests", "argus"]), "n-a rulat tests pe ultimul commit")
+
+    def test_a_pr_with_only_docs_needs_no_tests_run(self):
+        # paths-ignore of the suites' tests workflow: it never starts on such a PR.
+        docs = [{"filename": f} for f in ("mod_a/readme/FISA_CONSULTANT.md", "mod_a/i18n/ro.po", "README.md",
+                                          "mod_a/static/description/index.html", "mod_a/images/banner.png",
+                                          "mod_a/readme/screenshots/s.png", "scripts/tb.sh")]
+        self.assertIsNone(self.no_run(["tests"], docs))
+
+    def test_docs_and_code_still_need_the_tests_run(self):
+        for files in ([{"filename": "mod_a/readme/a.md"}, {"filename": "mod_a/models/m.py"}],
+                      [{"filename": "mod_a/readme/a.md", "previous_filename": "mod_a/models/m.py"}],
+                      [{"filename": "mod_a/data/x.csv"}], []):
+            self.assertEqual(self.no_run(["tests"], files), "n-a rulat tests pe ultimul commit", files)
 
     def test_a_required_workflow_the_repository_lacks_is_not_required(self):
         # The `terrabit` suite has no tests workflow: its PRs must not wait for one forever.

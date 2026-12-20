@@ -11,7 +11,8 @@ Fără AI: decide doar din starea PR-ului pe GitHub. PR-ul se unește dacă, pe 
 - GitHub îl dă ca unibil, fără conflicte (`mergeable_state` nu se folosește: rularea automerge
   însăși, rulările anulate și un draft îl fac `unstable` mereu);
 - pe commit a rulat fiecare workflow din REQUIRED_RUNS (implicit `tests`) pe care repo-ul îl are:
-  lipsa rulării nu trece, un workflow absent din repo nu se cere;
+  lipsa rulării nu trece, un workflow absent din repo nu se cere, iar un PR care atinge doar ce
+  sare workflow-ul de teste (documentație, traduceri, `scripts/`) nu are nevoie de rulare;
 - etichetele de oprire și `argus-ok`/`mentor-ok` se citesc din nou chiar înainte de merge, iar pe
   calea pe risc și cine a pus `wip` sau draft;
 - un commit al lui Mentor sare de cerința Argus doar dacă atinge numai fișe și capturi.
@@ -33,6 +34,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -48,6 +50,9 @@ HEFAISTOS = "hefaistos-terrabit[bot]"
 STOP = {"wip", "needs-pacioli", "no-merge"}
 PASSED = {"success", "skipped", "neutral"}
 AGENTS = {HEFAISTOS, "github-actions[bot]"}  # who may put `wip` or draft on a PR that merges on risk
+# What the suites' tests workflow skips (`paths-ignore`): a PR that touches only these has no run.
+UNTESTED_PATH = re.compile(r"\.(md|rst)$|(^|/)(readme|screenshots|i18n)/|^[^/]+/(static/description|images)/|"
+                           r"(^|/)index\.html$|^scripts/")
 
 
 def required_runs() -> list[str]:
@@ -96,6 +101,18 @@ def mentor_docs_only(repo: str, sha: str, read: str) -> bool:
         return False
     return all(risk.DOC_PATH.search(f["filename"]) and
                (not f.get("previous_filename") or risk.DOC_PATH.search(f["previous_filename"])) for f in files)
+
+
+def untested_only(repo: str, number: int, read: str) -> bool:
+    """The PR touches only what the tests workflow skips (sheets, readme, translations, scripts)."""
+    try:
+        files = risk.pr_files(repo, number, read)
+    except urllib.error.HTTPError:
+        return False
+    if not files or len(files) >= 3000:
+        return False
+    return all(UNTESTED_PATH.search(f["filename"]) and
+               (not f.get("previous_filename") or UNTESTED_PATH.search(f["previous_filename"])) for f in files)
 
 
 def human_stop(repo: str, number: int, read: str, labels: set[str], draft: bool) -> str | None:
@@ -189,7 +206,8 @@ def why_not(repo: str, number: int, read: str, auto: bool = False) -> tuple[str 
         # Only a workflow the repository has is required: a suite with no `tests` is not blocked.
         known = {w["name"].lower() for w in pages(f"/repos/{repo}/actions/workflows", read, "workflows")}
         missing = [n for n in missing if n in known]
-    if missing:
+    # The tests workflow does not start on a PR with only docs, translations or scripts.
+    if missing and not untested_only(repo, number, read):
         return f"n-a rulat {', '.join(missing)} pe ultimul commit", pr
 
     # GitHub computes mergeability lazily: read it again once it is known.
