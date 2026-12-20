@@ -10,8 +10,10 @@ Fără AI: decide doar din starea PR-ului pe GitHub. PR-ul se unește dacă, pe 
 - nu mai rulează nimic pe ramura PR-ului, iar toate rulările de pe ultimul commit au trecut;
 - GitHub îl dă ca unibil, fără conflicte (`mergeable_state` nu se folosește: rularea automerge
   însăși, rulările anulate și un draft îl fac `unstable` mereu);
-- pe commit a rulat fiecare workflow din REQUIRED_RUNS (implicit `tests`): lipsa rulării nu trece;
-- etichetele de oprire și `argus-ok`/`mentor-ok` se citesc din nou chiar înainte de merge;
+- pe commit a rulat fiecare workflow din REQUIRED_RUNS (implicit `tests`) pe care repo-ul îl are:
+  lipsa rulării nu trece, un workflow absent din repo nu se cere;
+- etichetele de oprire și `argus-ok`/`mentor-ok` se citesc din nou chiar înainte de merge, iar pe
+  calea pe risc și cine a pus `wip` sau draft;
 - un commit al lui Mentor sare de cerința Argus doar dacă atinge numai fișe și capturi.
 
 Cu AUTO_RISK_LOW=1 (oprit implicit), un `[FIX]` al lui Hefaistos fără eticheta `automerge` se
@@ -184,6 +186,10 @@ def why_not(repo: str, number: int, read: str, auto: bool = False) -> tuple[str 
             return f"{run['name']} s-a terminat cu {run['conclusion']} ({run['id']})", pr
     missing = [n for n in required_runs() if n not in {run["name"].lower() for run in last.values()}]
     if missing:
+        # Only a workflow the repository has is required: a suite with no `tests` is not blocked.
+        known = {w["name"].lower() for w in pages(f"/repos/{repo}/actions/workflows", read, "workflows")}
+        missing = [n for n in missing if n in known]
+    if missing:
         return f"n-a rulat {', '.join(missing)} pe ultimul commit", pr
 
     # GitHub computes mergeability lazily: read it again once it is known.
@@ -198,6 +204,11 @@ def why_not(repo: str, number: int, read: str, auto: bool = False) -> tuple[str 
         return "nu e deschis", pr
     if pr["draft"] and not by_risk:
         return "e draft", pr
+    if by_risk:
+        # A person may have put `wip` or draft while the runs were read: main() would lift it.
+        reason = human_stop(repo, number, read, labels, pr["draft"])
+        if reason:
+            return reason, pr
     if labels & (STOP - {"wip"} if by_risk else STOP):
         return "are " + ", ".join(sorted(labels & (STOP - {"wip"} if by_risk else STOP))), pr
     if "argus-ok" not in labels:

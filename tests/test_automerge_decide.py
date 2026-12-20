@@ -229,18 +229,26 @@ class TestGuards(unittest.TestCase):
     def labelled(self, **kw):
         return make_pr(("automerge", "argus-ok", "mentor-ok"), draft=False, **kw)
 
-    def test_no_run_at_all_does_not_pass(self):
+    def no_run(self, workflows):
+        """why_not on a head with no run, in a repository with the given workflows."""
         patches = world(self.labelled())
         for p in patches:
             p.start()
         try:
             with mock.patch.object(decide, "pages", side_effect=lambda path, *a, **k: (
                     [{"sha": HEAD, "author": {"login": "someone"}}] if path.endswith("/commits") else
-                    [{"user": {"login": decide.ARGUS}, "commit_id": HEAD}] if path.endswith("/reviews") else [])):
-                reason, _ = decide.why_not("o/r", 7, "t")
+                    [{"user": {"login": decide.ARGUS}, "commit_id": HEAD}] if path.endswith("/reviews") else
+                    [{"name": n} for n in workflows] if path.endswith("/actions/workflows") else [])):
+                return decide.why_not("o/r", 7, "t")[0]
         finally:
             mock.patch.stopall()
-        self.assertEqual(reason, "n-a rulat tests pe ultimul commit")
+
+    def test_no_run_at_all_does_not_pass(self):
+        self.assertEqual(self.no_run(["Tests", "argus"]), "n-a rulat tests pe ultimul commit")
+
+    def test_a_required_workflow_the_repository_lacks_is_not_required(self):
+        # The `terrabit` suite has no tests workflow: its PRs must not wait for one forever.
+        self.assertIsNone(self.no_run(["argus", "pre-commit"]))
 
     def test_required_runs_are_configurable(self):
         with mock.patch.dict("os.environ", {"REQUIRED_RUNS": ""}):
@@ -275,6 +283,21 @@ class TestGuards(unittest.TestCase):
     def test_mentor_ok_dropped_during_the_checks_stops_the_merge(self):
         reason, _ = judge(self.labelled(), later=lambda a: {"labels": [{"name": "automerge"}, {"name": "argus-ok"}]})
         self.assertEqual(reason, "n-are mentor-ok")
+
+    def test_human_wip_or_draft_during_the_checks_stops_the_risk_path(self):
+        # Otherwise main() would see wip/draft on a risk PR and lift it with ready().
+        pr = make_pr(("argus-ok", "mentor-ok"), draft=False)
+        human_wip = [{"event": "labeled", "label": {"name": "wip"}, "actor": {"login": "ana"}}]
+        reason, _ = judge(pr, events=human_wip, later=lambda a: {"labels": a["labels"] + [{"name": "wip"}]})
+        self.assertEqual(reason, "`wip` pus de ana, nu de agenți")
+        human_draft = [{"event": "convert_to_draft", "actor": {"login": "ana"}}]
+        reason, _ = judge(pr, events=human_draft, later=lambda a: {"draft": True})
+        self.assertEqual(reason, "draft pus de ana, nu de agenți")
+
+    def test_agent_wip_seen_again_still_promotes(self):
+        reason, pr = judge(make_pr())
+        self.assertIsNone(reason)
+        self.assertTrue(pr["draft"])
 
     def test_closed_during_the_checks_stops_the_merge(self):
         self.assertEqual(judge(self.labelled(), later=lambda a: {"state": "closed"})[0], "nu e deschis")

@@ -40,7 +40,8 @@ on:
       required-runs:
         description: >-
           Comma separated names of the workflows that must have a run on the PR's head before it
-          merges (a head with no run at all does not pass). Empty: none required.
+          merges (a head with no run at all does not pass). A name the repository has no workflow
+          for is not required. Empty: none required.
         type: string
         default: tests
       notify-user:
