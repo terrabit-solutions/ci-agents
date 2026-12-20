@@ -53,7 +53,7 @@ class TestRisk(unittest.TestCase):
         self.check([sql, TEST], "high", "SQL brut")
 
     def test_sudo_and_new_field_are_high(self):
-        self.check([f("mod_a/models/m.py", 1, 0, "+    r = self.sudo().x"), TEST], "high", "sudo")
+        self.check([f("mod_a/models/m.py", 1, 0, "+    r = self.sudo().x"), TEST], "high", "drepturi")
         self.check([f("mod_a/models/m.py", 1, 0, "+    n = fields.Char()"), TEST], "high", "câmp nou")
 
     def test_comment_with_risky_word_is_ignored(self):
@@ -81,6 +81,50 @@ class TestRisk(unittest.TestCase):
 
     def test_file_outside_modules_is_high(self):
         self.check([CODE, TEST, f(".github/workflows/x.yml")], "high", "în afara modulelor")
+
+
+class TestRiskGaps(unittest.TestCase):
+    """Diffs that looked harmless to the first version and must now be high."""
+
+    check = TestRisk.check
+
+    def code(self, line, path="mod_a/models/m.py"):
+        return f(path, 1, 0, "@@ -1 +1 @@\n" + line)
+
+    def test_removed_guard_is_high(self):
+        removed = f("mod_a/models/m.py", 0, 1, "@@ -1 +0 @@\n-    if not self.env.user.has_group('base.group_system'):")
+        self.check([removed, TEST], "high", "verificare")
+        self.check([f("mod_a/models/m.py", 0, 1, "@@ -1 +0 @@\n-        raise UserError('x')"), TEST], "high", "verificare")
+
+    def test_non_python_code_is_high(self):
+        for path in ("mod_a/data/rules.xml", "mod_a/views/v.xml", "mod_a/static/src/js/a.js", "mod_a/data/x.csv", "mod_a/hooks.py"):
+            self.check([self.code("+<record model='ir.rule'/>", path), TEST], "high", "allowlist")
+
+    def test_renamed_into_docs_is_high(self):
+        moved = dict(f("mod_a/i18n/ir.model.access.csv", 0, 0, None, "renamed"), previous_filename="mod_a/security/ir.model.access.csv")
+        self.check([moved, CODE, TEST], "high", "redenumit")
+
+    def test_removed_code_file_is_high(self):
+        self.check([f("mod_a/models/m.py", 0, 5, "@@\n-x = 1", "removed"), CODE, TEST], "high", "șters")
+
+    def test_privilege_and_sql_variants_are_high(self):
+        for line in ("+    self.env.cr.executemany('x', [])", "+    rec.with_user(1).write({})", "+    r = self.env.su",
+                     "+    uid = SUPERUSER_ID", "+    self.env['account.move'].search([]).write({})",
+                     "+    self.search([]).unlink()", "+    requests.post(url)"):
+            self.check([self.code(line), TEST], "high")
+
+    def test_more_sensitive_modules_are_high(self):
+        for module in ("bitshop_delivery_cod", "deltatech_stock_x", "sale_x", "e_transport", "l10n_md_x", "deltatech_pos",
+                       "deltatech_edi", "bitshop_revolut", "deltatech_price"):
+            code = f(module + "/models/m.py", 1, 0, "+    x = 1")
+            self.check([code, f(module + "/tests/test_a.py", 1, 0, "+def test_x(self): pass")], "high", "sensibil")
+
+    def test_names_that_only_look_sensitive_stay_low(self):
+        code = f("bitshop_delivery/models/m.py", 1, 0, "+    x = 1")
+        self.check([code, f("bitshop_delivery/tests/test_a.py", 1, 0, "+def test_x(self): pass")], "low")
+
+    def test_doc_paths_only_at_module_level(self):
+        self.check([self.code("+    r = self.sudo()", "mod_a/models/i18n/evil.py"), TEST], "high", "drepturi")
 
 
 if __name__ == "__main__":

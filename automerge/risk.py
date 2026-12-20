@@ -10,8 +10,13 @@ Reguli (risk-low):
 - schimbă codul unui singur modul (primul director al căii);
 - modulul nu e unul sensibil (contabilitate, stoc valorizat, plăți, declarații, localizare RO);
 - nu atinge `security/`, `migrations/`, `__manifest__.py` altfel decât la `version`;
-- liniile adăugate în cod nu conțin SQL brut, `sudo`, `commit`, `_auto_init`, `ir.rule`,
-  nici câmp nou (`fields.`) sau model nou (`_name =`);
+- codul schimbat e doar `.py` din `models/`, `controllers/`, `wizard/`, `report/` (allowlist: XML, CSV,
+  JS, hook-uri și orice alt tip de fișier fac PR-ul `risk-high`); fără fișiere șterse sau redenumite
+  în afara documentației și testelor;
+- liniile adăugate în cod nu conțin SQL brut, `sudo`/`with_user`/`SUPERUSER_ID`, `commit`,
+  `_auto_init`, `ir.rule`, `unlink`, `eval`/`exec`, rețea sau procese, modele financiare sau de
+  sistem, nici câmp nou (`fields.`) sau model nou (`_name =`); liniile șterse nu scot verificări de
+  acces sau validări (`has_group`, `check_access`, `raise`, `constrains`, `groups=`, ...);
 - schimbă cel puțin un fișier de test (`tests/test_*.py`);
 - cel mult MAX_CODE_FILES fișiere de cod și MAX_CODE_LINES linii de cod schimbate
   (testele, documentația și fișierele generate nu se numără).
@@ -35,24 +40,39 @@ LABELS = {"low": "risk-low", "high": "risk-high"}
 
 # Module al căror nume arată că ating banii, stocul valorizat sau declarațiile: mereu risk-high.
 SENSITIVE_MODULE = re.compile(
-    r"account|l10n_ro|valuation|stock_account|payment|invoice|saga|winmentor|anaf|efactura|e_factura|d\d{3}|bank|"
-    r"fiscal|tax|vat|scenario",
+    r"account|l10n|valuation|payment|invoice|saga|winmentor|anaf|efactura|e_factura|d\d{3}|bank|fiscal|tax|vat|"
+    r"scenario|saft|intrastat|transport|payroll|salary|currency|reconcil|ramburs|cash|revolut|stripe|paypal|"
+    r"netopia|euplatesc|mobilpay|commission|margin|price|stock|sale|purchase|"
+    r"(^|_)(pos|cod|edi|uit)(_|$)",
     re.IGNORECASE,
 )
 # Linii adăugate care fac un PR risk-high chiar într-un modul nesensibil.
 RISKY_LINE = [
-    (re.compile(r"\bcr\.execute\b|\bSQL\("), "SQL brut"),
-    (re.compile(r"\.sudo\("), "sudo"),
+    (re.compile(r"\bcr\.(execute\w*|copy_\w+)\b|\bSQL\("), "SQL brut"),
+    (re.compile(r"\.sudo\(|\.with_user\(|\bSUPERUSER_ID\b|\benv\.su\b|\bbase\.user_(root|admin)\b"), "drepturi ridicate"),
     (re.compile(r"\.commit\(|\bcr\.rollback\b"), "commit sau rollback explicit"),
     (re.compile(r"_auto_init|def init\(self\)"), "inițializare de schemă"),
     (re.compile(r"\bir\.rule\b|ir\.model\.access"), "reguli de acces"),
     (re.compile(r"=\s*fields\.\w+\("), "câmp nou"),
     (re.compile(r"^\s*_name\s*="), "model nou"),
+    (re.compile(r"\.unlink\(|\beval\(|\bexec\(|\bsafe_eval\b|__import__|\bsubprocess\b|\bos\.(system|popen)\b"),
+     "ștergere sau cod dinamic"),
+    (re.compile(r"\brequests\.|\burllib\b|\bhttpx\b|\bsocket\b|\bopen\("), "rețea sau fișiere"),
+    (re.compile(r"['\"](account\.|payment\.|stock\.(quant|move|valuation)|res\.partner\.bank|res\.users|"
+                r"res\.groups|ir\.(cron|actions\.server|config_parameter|model\.access|rule))"), "model financiar sau de sistem"),
 ]
-DOC_PATH = re.compile(
-    r"(^|/)(README\.(rst|md)|index\.html|readme/|static/description/|i18n/|.*\.po$|.*\.pot$|FISA_CONSULTANT\.md$)"
+# Linii șterse care scot o verificare: dispare un control de acces sau o validare.
+REMOVED_GUARD = re.compile(
+    r"has_group|check_access|check_rights|_check_company|ensure_one|\braise\b|@api\.constrains|_sql_constraints|"
+    r"groups\s*=|\bif\b.*\b(user|uid|group)\b"
 )
-TEST_PATH = re.compile(r"(^|/)tests/")
+# Codul care poate rămâne risk-low: doar Python din aceste directoare ale modulului.
+CODE_PATH = re.compile(r"^[^/]+/(models|controllers|wizards?|reports?)/([^/]+/)*[^/]+\.py$|^[^/]+/__init__\.py$")
+DOC_PATH = re.compile(
+    r"^([^/]+/)?README\.(rst|md)$|^[^/]+/(readme/|static/description/|i18n/)|^[^/]+/FISA_CONSULTANT\.md$|"
+    r"^[^/]+/.*\.pot?$"
+)
+TEST_PATH = re.compile(r"^[^/]+/tests/")
 SENSITIVE_PATH = re.compile(r"(^|/)(security|migrations)/")
 
 
@@ -96,11 +116,15 @@ def classify(files: list[dict]) -> tuple[str, list[str]]:
 
     for item in files:
         path = item["filename"]
+        previous = item.get("previous_filename")
         patch = item.get("patch")
+        status = item.get("status", "modified")
         top = path.split("/", 1)[0]
         if "/" not in path or top.startswith("."):
             reasons.append(f"fișier în afara modulelor: {path}")
             continue
+        if previous and not (DOC_PATH.search(previous) or TEST_PATH.search(previous)):
+            reasons.append(f"{previous}: fișier redenumit sau mutat în {path}")
         if path.endswith("__manifest__.py"):
             modules.add(top)
             if not manifest_only_version(patch or ""):
@@ -117,17 +141,23 @@ def classify(files: list[dict]) -> tuple[str, list[str]]:
             continue
         code_files += 1
         code_lines += item.get("additions", 0) + item.get("deletions", 0)
+        if status == "removed":
+            reasons.append(f"{path}: fișier de cod șters")
+        if not CODE_PATH.search(path):
+            reasons.append(f"{path}: tip de fișier sau director în afara allowlist-ului (doar .py din models, controllers, wizard, report)")
+            continue
         if patch is None:
             reasons.append(f"{path}: diff prea mare sau binar, nu se poate citi")
             continue
-        if path.endswith(".py"):
-            for line in added_lines(patch):
-                if line.lstrip().startswith("#"):
-                    continue
+        for line in (patch or "").splitlines():
+            text = line[1:]
+            if line.startswith("+") and not text.lstrip().startswith("#"):
                 for pattern, label in RISKY_LINE:
-                    if pattern.search(line):
+                    if pattern.search(text):
                         reasons.append(f"{path}: {label}")
                         break
+            elif line.startswith("-") and REMOVED_GUARD.search(text) and not text.lstrip().startswith("#"):
+                reasons.append(f"{path}: linie ștearsă care poate scoate o verificare")
 
     if len(modules) != 1:
         reasons.append(f"atinge {len(modules)} module" if modules else "nu atinge niciun modul")

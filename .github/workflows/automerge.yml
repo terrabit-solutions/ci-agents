@@ -31,6 +31,12 @@ on:
           it. Everything else in the list above still applies. Off by default.
         type: boolean
         default: false
+      risk-base:
+        description: >-
+          Branch a PR must target to merge on its risk alone (`auto-risk-low`); a PR aimed at any
+          other branch needs the `automerge` label.
+        type: string
+        default: "19.0"
       notify-user:
         description: >-
           GitHub login told when a PR needs a person and its bug has no assignee or author to tell
@@ -115,6 +121,7 @@ jobs:
           MERGE_TOKEN: ${{ steps.app.outputs.token }}
           MERGE_METHOD: ${{ inputs.merge-method }}
           AUTO_RISK_LOW: ${{ inputs.auto-risk-low && '1' || '' }}
+          AUTO_RISK_BASE: ${{ inputs.risk-base }}
           REPO: ${{ github.repository }}
           NUMBERS: ${{ steps.prs.outputs.numbers }}
         run: python3 -I .ci-agents/automerge/decide.py "$REPO" $NUMBERS
