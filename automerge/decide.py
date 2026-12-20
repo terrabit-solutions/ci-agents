@@ -8,11 +8,16 @@ Fără AI: decide doar din starea PR-ului pe GitHub. PR-ul se unește dacă, pe 
 - n-are `wip`, `needs-pacioli` sau `no-merge`;
 - ultimul review Argus e pe ultimul commit care nu e al lui Mentor (un push sărit de Argus nu trece);
 - nu mai rulează nimic pe ramura PR-ului, iar toate rulările de pe ultimul commit au trecut;
-- GitHub îl dă ca unibil fără conflicte.
+- GitHub îl dă ca unibil, fără conflicte (`mergeable_state` nu se folosește: rularea automerge
+  însăși, rulările anulate și un draft îl fac `unstable` mereu);
+- pe commit a rulat fiecare workflow din REQUIRED_RUNS (implicit `tests`): lipsa rulării nu trece;
+- etichetele de oprire și `argus-ok`/`mentor-ok` se citesc din nou chiar înainte de merge;
+- un commit al lui Mentor sare de cerința Argus doar dacă atinge numai fișe și capturi.
 
 Cu AUTO_RISK_LOW=1 (oprit implicit), un `[FIX]` al lui Hefaistos fără eticheta `automerge` se
 unește totuși când clasificatorul (risk.py) îl dă `low` pe diff-ul de acum: aceleași condiții,
-dar `wip` și draft nu-l mai opresc. Doar un PR cu ținta AUTO_RISK_BASE (implicit `19.0`) intră pe
+dar `wip` și draft nu-l mai opresc, cu condiția să le fi pus agenții (evenimentele PR-ului:
+`wip` pus sau draft făcut de un om oprește). Doar un PR cu ținta AUTO_RISK_BASE (implicit `19.0`) intră pe
 această cale: un `[FIX]` spre `staging` sau `main` așteaptă eticheta `automerge`. Un PR draft sau cu `wip` e întâi pus Ready și i se scoate
 `wip`, chiar dacă n-are încă `mentor-ok` (Mentor nu rulează pe draft: Ready îl pornește pe el, iar
 `mentor-ok` îl aduce); se unește la o rulare următoare, când toate condițiile sunt îndeplinite.
@@ -40,6 +45,12 @@ MENTOR = "mentor-terrabit[bot]"
 HEFAISTOS = "hefaistos-terrabit[bot]"
 STOP = {"wip", "needs-pacioli", "no-merge"}
 PASSED = {"success", "skipped", "neutral"}
+AGENTS = {HEFAISTOS, "github-actions[bot]"}  # who may put `wip` or draft on a PR that merges on risk
+
+
+def required_runs() -> list[str]:
+    """Workflows that must have a run on the head (REQUIRED_RUNS, comma separated; empty: none)."""
+    return [n.strip().lower() for n in os.environ.get("REQUIRED_RUNS", "tests").split(",") if n.strip()]
 
 
 def api(method: str, path: str, token: str, data: dict | None = None):
@@ -73,6 +84,43 @@ def auto_candidate(pr: dict) -> bool:
     return pr["user"]["login"] == HEFAISTOS and "[FIX]" in pr["title"]
 
 
+def mentor_docs_only(repo: str, sha: str, read: str) -> bool:
+    """A commit credited to Mentor counts as Mentor's only if it touches sheets and screenshots."""
+    try:
+        files = api("GET", f"/repos/{repo}/commits/{sha}", read).get("files") or []
+    except urllib.error.HTTPError:
+        return False
+    if not files or len(files) >= 300:
+        return False
+    return all(risk.DOC_PATH.search(f["filename"]) and
+               (not f.get("previous_filename") or risk.DOC_PATH.search(f["previous_filename"])) for f in files)
+
+
+def human_stop(repo: str, number: int, read: str, labels: set[str], draft: bool) -> str | None:
+    """`wip` or draft put by a person means "wait": only the agents' own may be lifted on risk."""
+    if not (draft or "wip" in labels):
+        return None
+    try:
+        events = list(pages(f"/repos/{repo}/issues/{number}/events", read))
+    except urllib.error.HTTPError:
+        return "nu pot citi cine a pus `wip` sau draft"
+    wip_by = draft_by = None
+    for event in events:
+        actor = (event.get("actor") or {}).get("login") or "?"
+        kind = event.get("event")
+        if kind in ("labeled", "unlabeled") and (event.get("label") or {}).get("name", "").lower() == "wip":
+            wip_by = actor if kind == "labeled" else None
+        elif kind == "convert_to_draft":
+            draft_by = actor
+        elif kind == "ready_for_review":
+            draft_by = None
+    if "wip" in labels and wip_by not in AGENTS:
+        return f"`wip` pus de {wip_by or 'necunoscut'}, nu de agenți"
+    if draft and draft_by is not None and draft_by not in AGENTS:
+        return f"draft pus de {draft_by}, nu de agenți"
+    return None
+
+
 def why_not(repo: str, number: int, read: str, auto: bool = False) -> tuple[str | None, dict]:
     pr = api("GET", f"/repos/{repo}/pulls/{number}", read)
     labels = {lab["name"].lower() for lab in pr["labels"]}
@@ -94,6 +142,10 @@ def why_not(repo: str, number: int, read: str, auto: bool = False) -> tuple[str 
         return "e draft", pr
     if labels & stop:
         return "are " + ", ".join(sorted(labels & stop)), pr
+    if pr["_by_risk"]:
+        reason = human_stop(repo, number, read, labels, pr["draft"])
+        if reason:
+            return reason, pr
     if "argus-ok" not in labels:
         return "n-are argus-ok", pr
     pr["_mentor_pending"] = "mentor-ok" not in labels and "mentor-skip" not in labels
@@ -103,7 +155,8 @@ def why_not(repo: str, number: int, read: str, auto: bool = False) -> tuple[str 
 
     # Argus must have reviewed the last commit that is not Mentor's own.
     commits = list(pages(f"/repos/{repo}/pulls/{number}/commits", read))
-    authored = [c["sha"] for c in commits if (c.get("author") or {}).get("login") != MENTOR]
+    authored = [c["sha"] for c in commits
+                if (c.get("author") or {}).get("login") != MENTOR or not mentor_docs_only(repo, c["sha"], read)]
     reviews = [r for r in pages(f"/repos/{repo}/pulls/{number}/reviews", read) if r["user"]["login"] == ARGUS]
     if not authored or not reviews or reviews[-1]["commit_id"] != authored[-1]:
         return "ultimul commit al autorului n-are review Argus", pr
@@ -129,18 +182,34 @@ def why_not(repo: str, number: int, read: str, auto: bool = False) -> tuple[str 
             return f"rulează încă {run['name']} ({run['id']})", pr
         if run["conclusion"] not in PASSED:
             return f"{run['name']} s-a terminat cu {run['conclusion']} ({run['id']})", pr
+    missing = [n for n in required_runs() if n not in {run["name"].lower() for run in last.values()}]
+    if missing:
+        return f"n-a rulat {', '.join(missing)} pe ultimul commit", pr
 
     # GitHub computes mergeability lazily: read it again once it is known.
-    by_risk, pending = pr["_by_risk"], pr["_mentor_pending"]
+    by_risk = pr["_by_risk"]
     pr = api("GET", f"/repos/{repo}/pulls/{number}", read)
-    pr["_by_risk"], pr["_mentor_pending"] = by_risk, pending
+    pr["_by_risk"] = by_risk
     if pr["head"]["sha"] != head:
         return "a apărut un commit nou", pr
+    # The labels may have changed while the runs were read: look at them again.
+    labels = {lab["name"].lower() for lab in pr["labels"]}
+    if pr["state"] != "open":
+        return "nu e deschis", pr
+    if pr["draft"] and not by_risk:
+        return "e draft", pr
+    if labels & (STOP - {"wip"} if by_risk else STOP):
+        return "are " + ", ".join(sorted(labels & (STOP - {"wip"} if by_risk else STOP))), pr
+    if "argus-ok" not in labels:
+        return "n-are argus-ok", pr
+    pr["_mentor_pending"] = "mentor-ok" not in labels and "mentor-skip" not in labels
+    if pr["_mentor_pending"] and not by_risk:
+        return "n-are mentor-ok", pr
     if pr.get("mergeable") is not True:
         return f"GitHub nu-l dă unibil ({pr.get('mergeable_state')})", pr
     # Mentor does not run on a draft: a low-risk repair waits for it as a draft only until it
     # is taken out of draft (main() does that), then Mentor writes the sheet and sets mentor-ok.
-    if pr["_mentor_pending"] and not (pr["draft"] or any(lab["name"].lower() == "wip" for lab in pr["labels"])):
+    if pr["_mentor_pending"] and not (pr["draft"] or "wip" in labels):
         return "n-are mentor-ok", pr
     return None, pr
 
