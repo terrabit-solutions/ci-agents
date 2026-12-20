@@ -28,6 +28,14 @@ class TestValidate(unittest.TestCase):
         self.assertEqual(out[0]["path"], "a.py")
         self.assertEqual(out[0]["rule"], "record-rule-missing")
 
+    def test_keeps_the_dot_of_a_hidden_directory(self):
+        out = codex_post.validate({"summary": "s", "findings": [finding(path=".github/workflows/argus.yml")]})
+        self.assertEqual(out[0]["path"], ".github/workflows/argus.yml")
+
+    def test_strips_a_severity_label_from_the_body(self):
+        out = codex_post.validate({"summary": "s", "findings": [finding(body="🔴 **blocant** Lipsește regula.")]})
+        self.assertEqual(out[0]["body"], "Lipsește regula.")
+
     def test_drops_the_unusable_ones(self):
         bad = [finding(severity="huge"), finding(line=0), finding(match=" "), finding(body=""),
                {"path": "x"}, "text"]

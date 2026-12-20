@@ -19,6 +19,8 @@ import sys
 
 BOTS = ("argus-terrabit[bot]", "mentor-terrabit[bot]")
 SEVERITIES = {"blocking": "blocant", "important": "important", "minor": "minor"}
+# A severity label Codex copies from REVIEW.md at the start of a body: the severity is added here.
+LABEL = re.compile(r"^\W*(?:blocant|blocking|important|minor)\W*", re.IGNORECASE)
 SLUG = re.compile(r"[^\w.-]+")
 MAX_FINDINGS = 10
 NEAR = 3  # lines: a Codex finding this close to a bot's comment on the same file is a duplicate
@@ -32,8 +34,9 @@ def validate(data) -> list[dict]:
         if not isinstance(f, dict):
             continue
         try:
-            path, line = str(f["path"]).lstrip("./"), int(f["line"])
-            sev, match, body = f["severity"], str(f["match"]), str(f["body"]).strip()
+            path, line = str(f["path"]).removeprefix("./"), int(f["line"])
+            sev, match = f["severity"], str(f["match"])
+            body = LABEL.sub("", str(f["body"]).strip(), count=1).strip()
         except (KeyError, TypeError, ValueError):
             continue
         rule = SLUG.sub("-", str(f.get("rule", "")))[:60].strip("-")

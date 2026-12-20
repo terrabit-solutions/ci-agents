@@ -20,5 +20,5 @@ Răspunsul e DOAR un obiect JSON, conform schemei:
   din fișierul nou, adăugată de PR), `severity` (`blocking` = scăpare de securitate sau pierdere de
   date; `important` = bug sau regulă încălcată; `minor`), `rule` (nume scurt și stabil, ex.
   `record-rule-missing`), `match` (codul liniei, exact cum apare), `body` (de ce e problemă și ce
-  trebuie făcut, în română, concis).
+  trebuie făcut, în română, concis, fără etichetă de severitate la început: o adaugă scriptul).
 Fără constatări: `findings` e o listă goală.
