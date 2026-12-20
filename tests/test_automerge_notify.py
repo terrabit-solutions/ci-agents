@@ -41,14 +41,29 @@ class TestIssueNumber(unittest.TestCase):
     def test_none(self):
         self.assertIsNone(notify.issue_number("", "19.0-fix-something"))
 
+    def test_quoted_keyword_is_ignored(self):
+        body = "> Fixes #12 (from the report)\n  > closes #13\nThe repair."
+        self.assertEqual(notify.issue_number(body, "19.0-repro-361"), 361)
+
+    def test_last_unquoted_keyword_wins(self):
+        body = "Like the fix of #5 (fixes #5 in 18.0).\n> Fixes #12\nFixes #361"
+        self.assertEqual(notify.issue_number(body, "19.0-repro-999"), 361)
+
 
 class TestOwners(unittest.TestCase):
     def test_assignees_first(self):
-        issue = {"assignees": [user("ana"), user("bot", "Bot")], "user": user("dhongu")}
+        issue = {"assignees": [user("ana"), user("bot", "Bot")], "user": user("dhongu"), "author_association": "OWNER"}
         self.assertEqual(notify.owners(issue, "x"), ["ana"])
 
     def test_author_when_unassigned(self):
-        self.assertEqual(notify.owners({"assignees": [], "user": user("dhongu")}, "x"), ["dhongu"])
+        for assoc in ("MEMBER", "OWNER", "COLLABORATOR"):
+            issue = {"assignees": [], "user": user("dhongu"), "author_association": assoc}
+            self.assertEqual(notify.owners(issue, "x"), ["dhongu"])
+
+    def test_outside_author_falls_back(self):
+        for assoc in ("CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "NONE", None):
+            issue = {"assignees": [], "user": user("stranger"), "author_association": assoc}
+            self.assertEqual(notify.owners(issue, "dhongu"), ["dhongu"])
 
     def test_bot_author_falls_back(self):
         issue = {"assignees": [], "user": user("hefaistos[bot]", "Bot")}

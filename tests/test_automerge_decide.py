@@ -187,16 +187,51 @@ class TestRiskPath(unittest.TestCase):
 
 
 class TestReady(unittest.TestCase):
-    def go(self, graphql=None, pr=None):
+    def go(self, graphql=None, pr=None, fresh=None, events=BY_AGENT):
         calls = []
+        pr = pr or make_pr()
 
         def fake_api(method, path, token, data=None):
+            if method == "GET":
+                return dict(fresh or pr)
             calls.append((method, path))
             return graphql if path == "/graphql" else None
 
-        with mock.patch.object(decide, "api", side_effect=fake_api):
-            text = decide.ready("o/r", pr or make_pr(), "t")
+        with mock.patch.object(decide, "api", side_effect=fake_api), \
+                mock.patch.object(decide, "pages", side_effect=lambda path, *a, **k: events):
+            text = decide.ready("o/r", pr, "t", "r")
         return text, calls
+
+    def test_wip_put_by_a_person_during_the_checks_is_kept(self):
+        # why_not saw only the agent's wip; a person put it again before ready() ran.
+        events = BY_AGENT + [{"event": "unlabeled", "label": {"name": "wip"}, "actor": {"login": "x"}},
+                             {"event": "labeled", "label": {"name": "wip"}, "actor": {"login": "ana"}}]
+        text, calls = self.go({"data": {}}, events=events)
+        self.assertEqual(calls, [])
+        self.assertIn("pus de ana", text)
+
+    def test_draft_made_by_a_person_during_the_checks_is_kept(self):
+        events = BY_AGENT + [{"event": "convert_to_draft", "actor": {"login": "ana"}}]
+        text, calls = self.go({"data": {}}, events=events)
+        self.assertEqual(calls, [])
+        self.assertIn("draft pus de ana", text)
+
+    def test_no_merge_added_during_the_checks(self):
+        fresh = make_pr(("argus-ok", "mentor-ok", "wip", "no-merge"))
+        text, calls = self.go({"data": {}}, fresh=fresh)
+        self.assertEqual(calls, [])
+        self.assertIn("no-merge", text)
+
+    def test_new_commit_during_the_checks(self):
+        fresh = dict(make_pr(), head={"sha": "n" * 40, "ref": "19.0-repro-1"})
+        text, calls = self.go({"data": {}}, fresh=fresh)
+        self.assertEqual(calls, [])
+        self.assertIn("commit nou", text)
+
+    def test_only_what_is_still_there_is_lifted(self):
+        # The agent's wip was already taken off: only the draft is lifted.
+        text, calls = self.go({"data": {}}, fresh=make_pr(("argus-ok", "mentor-ok")))
+        self.assertEqual([c[1] for c in calls], ["/graphql", "/repos/o/r/issues/7/comments"])
 
     def test_draft_and_wip(self):
         text, calls = self.go({"data": {}})
@@ -337,3 +372,154 @@ class TestGuards(unittest.TestCase):
             finally:
                 mock.patch.stopall()
             self.assertEqual(reason, "ultimul commit al autorului n-are review Argus", files)
+
+
+class TestRequiredRunSuccess(unittest.TestCase):
+    """A required workflow passes only as `success`, on the run and on each of its jobs."""
+
+    def judge_with(self, conclusion="success", jobs=None):
+        run = {"id": 1, "workflow_id": 1, "name": "tests", "status": "completed", "conclusion": conclusion,
+               "created_at": "2026-12-20T01:00:00Z", "path": ".github/workflows/tests.yml"}
+        jobs = [{"name": "test", "conclusion": "success"}] if jobs is None else jobs
+        pr = make_pr(("automerge", "argus-ok", "mentor-ok"), draft=False)
+        patches = world(pr)
+        for p in patches:
+            p.start()
+        try:
+            with mock.patch.object(decide, "pages", side_effect=lambda path, *a, **k: (
+                    [{"sha": HEAD, "author": {"login": "someone"}}] if path.endswith("/commits") else
+                    [{"user": {"login": decide.ARGUS}, "commit_id": HEAD}] if path.endswith("/reviews") else
+                    jobs if path.endswith("/jobs") else [] if "status=" in path else [run])):
+                return decide.why_not("o/r", 7, "t")[0]
+        finally:
+            mock.patch.stopall()
+
+    def test_success_passes(self):
+        self.assertIsNone(self.judge_with())
+
+    def test_skipped_or_neutral_run_does_not_pass(self):
+        for conclusion in ("skipped", "neutral"):
+            self.assertIn(f"tests s-a terminat cu {conclusion}, nu success", self.judge_with(conclusion))
+
+    def test_job_skipped_by_an_if_does_not_pass(self):
+        jobs = [{"name": "unreleased-deps", "conclusion": "success"}, {"name": "test", "conclusion": "skipped"}]
+        self.assertIn("jobul test din tests e skipped", self.judge_with(jobs=jobs))
+
+    def test_run_with_no_job_does_not_pass(self):
+        self.assertIn("n-are niciun job", self.judge_with(jobs=[]))
+
+    def test_other_workflows_may_still_be_skipped(self):
+        other = {"id": 2, "workflow_id": 2, "name": "mentor", "status": "completed", "conclusion": "skipped",
+                 "created_at": "2026-12-20T01:00:00Z", "path": ".github/workflows/mentor.yml"}
+        run = {"id": 1, "workflow_id": 1, "name": "tests", "status": "completed", "conclusion": "success",
+               "created_at": "2026-12-20T01:00:00Z", "path": ".github/workflows/tests.yml"}
+        pr = make_pr(("automerge", "argus-ok", "mentor-ok"), draft=False)
+        for p in world(pr):
+            p.start()
+        try:
+            with mock.patch.object(decide, "pages", side_effect=lambda path, *a, **k: (
+                    [{"sha": HEAD, "author": {"login": "someone"}}] if path.endswith("/commits") else
+                    [{"user": {"login": decide.ARGUS}, "commit_id": HEAD}] if path.endswith("/reviews") else
+                    [{"name": "test", "conclusion": "success"}] if path.endswith("/jobs") else
+                    [] if "status=" in path else [run, other])):
+                self.assertIsNone(decide.why_not("o/r", 7, "t")[0])
+        finally:
+            mock.patch.stopall()
+
+
+def closed(number, merged="2026-12-20T09:00:00Z", updated="2026-12-20T09:00:01Z", user=decide.HEFAISTOS):
+    return {"number": number, "merged_at": merged, "updated_at": updated, "user": {"login": user}}
+
+
+class TestDailyLimit(unittest.TestCase):
+    """At most RISK_DAILY_LIMIT merges on risk per UTC day, counted from the merge comments."""
+
+    def count(self, prs, comments):
+        def fake_pages(path, token, key=None):
+            if "/pulls?" in path:
+                return iter(prs)
+            return comments.get(int(path.split("/")[-2]), [])
+
+        with mock.patch.object(decide, "pages", side_effect=fake_pages), \
+                mock.patch.object(decide, "today", return_value="2026-12-20"):
+            return decide.merged_by_risk_today("o/r", "t")
+
+    def test_counts_marker_and_old_text_only_today(self):
+        prs = [closed(1), closed(2), closed(3), closed(4, merged=None), closed(5, user="ana"),
+               closed(6, merged="2026-12-19T23:00:00Z"), closed(7, updated="2026-12-19T22:00:00Z")]
+        risk = [{"body": "Merge automat ...\n\n" + decide.RISK_MARK}]
+        comments = {1: risk, 2: [{"body": "Merge automat pe `x`: " + decide.RISK_TEXT + " `automerge`"}],
+                    3: [{"body": "Merge automat pe `x`: eticheta `automerge`"}], 4: risk, 5: risk, 6: risk, 7: risk}
+        self.assertEqual(self.count(prs, comments), 2)
+
+    def test_stops_at_the_first_pr_updated_before_today(self):
+        prs = [closed(1, updated="2026-12-19T22:00:00Z"), closed(2)]
+        self.assertEqual(self.count(prs, {2: [{"body": decide.RISK_MARK}]}), 0)
+
+    def test_limit_from_env(self):
+        with mock.patch.dict("os.environ", {"RISK_DAILY_LIMIT": "5"}):
+            self.assertEqual(decide.risk_daily_limit(), 5)
+        with mock.patch.dict("os.environ", {"RISK_DAILY_LIMIT": ""}):
+            self.assertEqual(decide.risk_daily_limit(), 3)
+        with mock.patch.dict("os.environ", {"RISK_DAILY_LIMIT": "x"}):
+            self.assertEqual(decide.risk_daily_limit(), 3)
+
+    def run_main(self, merged_today, limit="2", numbers=("7",), by_risk=True, count_error=False):
+        posted = []
+
+        def fake_why_not(repo, number, read, auto=False):
+            return None, dict(make_pr(draft=False, labels=("argus-ok", "mentor-ok")), number=number, _by_risk=by_risk)
+
+        def fake_api(method, path, token, data=None):
+            posted.append((method, path, data))
+            return {}
+
+        def fake_count(repo, read):
+            if count_error:
+                raise decide.urllib.error.HTTPError("u", 403, "no", {}, None)
+            return merged_today
+
+        env = {"READ_TOKEN": "r", "MERGE_TOKEN": "m", "RISK_DAILY_LIMIT": limit, "GITHUB_STEP_SUMMARY": ""}
+        with mock.patch.dict("os.environ", env), \
+                mock.patch.object(decide.sys, "argv", ["decide.py", "o/r", *numbers]), \
+                mock.patch.object(decide, "why_not", side_effect=fake_why_not), \
+                mock.patch.object(decide, "api", side_effect=fake_api), \
+                mock.patch.object(decide, "merged_by_risk_today", side_effect=fake_count) as counter, \
+                mock.patch("builtins.print") as out:
+            decide.main()
+        return out.call_args[0][0], posted, counter
+
+    def test_under_the_limit_merges_and_marks_the_comment(self):
+        text, posted, _ = self.run_main(1)
+        self.assertIn("unit pe", text)
+        comment = [d for m, p, d in posted if p.endswith("/comments")][0]["body"]
+        self.assertIn(decide.RISK_MARK, comment)
+        self.assertIn(decide.RISK_TEXT, comment)
+
+    def test_at_the_limit_does_not_merge(self):
+        text, posted, _ = self.run_main(2)
+        self.assertIn("limita de 2 merge-uri pe risc", text)
+        self.assertEqual(posted, [])
+
+    def test_merges_of_this_run_count_too(self):
+        text, posted, counter = self.run_main(1, numbers=("7", "8"))
+        self.assertEqual(counter.call_count, 1)
+        self.assertIn("#7: unit pe", text)
+        self.assertIn("#8: nu se unește, limita", text)
+
+    def test_zero_means_no_limit(self):
+        text, _, counter = self.run_main(99, limit="0")
+        self.assertIn("unit pe", text)
+        counter.assert_not_called()
+
+    def test_labelled_merge_is_not_counted_nor_marked(self):
+        text, posted, counter = self.run_main(99, by_risk=False)
+        self.assertIn("unit pe", text)
+        counter.assert_not_called()
+        comment = [d for m, p, d in posted if p.endswith("/comments")][0]["body"]
+        self.assertNotIn(decide.RISK_MARK, comment)
+
+    def test_unreadable_count_does_not_merge(self):
+        text, posted, _ = self.run_main(0, count_error=True)
+        self.assertIn("nu pot număra", text)
+        self.assertEqual(posted, [])

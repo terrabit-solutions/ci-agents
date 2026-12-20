@@ -2,9 +2,10 @@
 """Anunță omul responsabil când un PR al agenților are nevoie de o decizie umană.
 
 Rulează după fiecare workflow terminat pe un PR, în același job cu `decide.py`. Fără AI.
-Responsabilul e cel al bug-ului: issue-ul legat de PR (`Fixes #N` în descriere, altfel
-numărul din numele ramurii `19.0-repro-N`) și asignatul lui; dacă n-are asignat, autorul
-issue-ului, dacă e om; la urmă, utilizatorul din `FALLBACK_USER`.
+Responsabilul e cel al bug-ului: issue-ul legat de PR (ultimul `Fixes #N` din descriere care nu
+e într-un rând citat cu `>`, altfel numărul din numele ramurii `19.0-repro-N`) și asignatul lui;
+dacă n-are asignat, autorul issue-ului, dacă e om din organizație (`author_association` MEMBER,
+OWNER sau COLLABORATOR); la urmă, utilizatorul din `FALLBACK_USER`.
 
 Un PR are nevoie de om când, pe ultimul commit:
 
@@ -18,7 +19,8 @@ asignare, ca PR-ul să apară în listele omului. Fiecare motiv se spune o dată
 comentariul poartă un marcaj ascuns și un motiv deja spus nu se repetă.
 
 Folosire: python3 notify.py <owner/repo> <număr PR> [<număr PR> ...]
-Mediu: READ_TOKEN (citire), NOTIFY_TOKEN (comentariu, review, asignare; implicit READ_TOKEN),
+Mediu: READ_TOKEN (citire), NOTIFY_TOKEN (comentariu, review, asignare; implicit READ_TOKEN; în
+workflow e un token al aplicației Argus doar cu `pull-requests: write`, fără drept de merge),
 FALLBACK_USER (implicit dhongu).
 """
 from __future__ import annotations
@@ -33,13 +35,17 @@ import decide  # noqa: E402
 
 MARK = "tb-notify"
 CLOSING = re.compile(r"\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?)\s+#(\d+)", re.IGNORECASE)
+QUOTED = re.compile(r"^\s*>")
+MEMBERS = {"MEMBER", "OWNER", "COLLABORATOR"}
 BRANCH = re.compile(r"(?:repro|fix)-(\d+)$")
 
 
 def issue_number(body: str | None, branch: str) -> int | None:
-    found = CLOSING.search(body or "")
+    """The bug a PR fixes: the last closing keyword outside quoted lines, else the branch's number."""
+    found = [m.group(1) for line in (body or "").splitlines() if not QUOTED.match(line)
+             for m in CLOSING.finditer(line)]
     if found:
-        return int(found.group(1))
+        return int(found[-1])
     found = BRANCH.search(branch)
     return int(found.group(1)) if found else None
 
@@ -49,12 +55,12 @@ def is_human(user: dict | None) -> bool:
 
 
 def owners(issue: dict | None, fallback: str) -> list[str]:
-    """Assignees of the bug, else its author when a person, else the fallback."""
+    """Assignees of the bug, else its author when a person of the organization, else the fallback."""
     if issue:
         assigned = [u["login"] for u in issue.get("assignees") or [] if is_human(u)]
         if assigned:
             return assigned
-        if is_human(issue.get("user")):
+        if is_human(issue.get("user")) and issue.get("author_association") in MEMBERS:
             return [issue["user"]["login"]]
     return [fallback]
 
