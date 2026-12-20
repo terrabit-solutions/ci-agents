@@ -6,6 +6,7 @@ name: automerge
 # of its PR workflows ends and when a label is added. No AI: automerge/decide.py reads the PR's
 # state and merges with the Argus app, pinned to the commit it checked. Then automerge/notify.py
 # tells the person in charge of the bug (assignee of the linked issue) when a PR needs them.
+# The notices and the risk labels use a second token of the Argus app, with no right to merge.
 
 on:
   workflow_call:
@@ -37,11 +38,18 @@ on:
           other branch needs the `automerge` label.
         type: string
         default: "19.0"
+      risk-daily-limit:
+        description: >-
+          Most PRs merged on their risk alone (`auto-risk-low`) per UTC day, counted from the merge
+          comments of the PRs merged today; at the limit the rest wait. 0: no limit.
+        type: number
+        default: 3
       required-runs:
         description: >-
           Comma separated names of the workflows that must have a run on the PR's head before it
-          merges (a head with no run at all does not pass). A name the repository has no workflow
-          for is not required. Empty: none required.
+          merges (a head with no run at all does not pass); each must end in `success`, with no
+          job skipped or neutral. A name the repository has no workflow for is not required.
+          Empty: none required.
         type: string
         default: tests
       notify-user:
@@ -63,9 +71,14 @@ jobs:
       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
        github.event.workflow_run.head_repository.full_name == github.repository) ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    # With auto-risk-low, one run at a time in the whole repository: the daily cap on merges on
+    # risk is counted from the merges already made, so two PRs checked at once could pass it.
+    # Without it, one run at a time per branch. `queue: max` keeps every waiting run (FIFO, up to
+    # 100) instead of the newest one cancelling the one before it, which here is another PR's.
     concurrency:
-      group: automerge-${{ github.event.workflow_run.head_branch || github.head_ref }}
+      group: automerge-${{ inputs.auto-risk-low && github.repository || github.event.workflow_run.head_branch || github.head_ref }}
       cancel-in-progress: false
+      queue: max
     runs-on: ${{ fromJSON(inputs.runs-on || '["self-hosted", "linux", "agents"]') }}
     timeout-minutes: 10
     permissions:
@@ -109,6 +122,18 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
           permission-pull-requests: write
+      # Comments, review requests, assignees and labels: a second token of the same app, without
+      # the right to merge (pull-requests write is enough for all of them on a PR).
+      - name: Argus token, to notify and label
+        id: notify_app
+        if: steps.prs.outputs.numbers != ''
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: Iv23liGeN7tupqZ8jQoZ # Argus Terrabit, public Client ID
+          private-key: ${{ secrets.ARGUS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
       # Makes the risk of each PR visible as a label (risk-low / risk-high); decide.py does not
       # read it, it classifies the diff again at the moment of the decision.
       - name: Label the risk
@@ -116,7 +141,7 @@ jobs:
         continue-on-error: true
         env:
           READ_TOKEN: ${{ github.token }}
-          LABEL_TOKEN: ${{ steps.app.outputs.token }}
+          LABEL_TOKEN: ${{ steps.notify_app.outputs.token }}
           REPO: ${{ github.repository }}
           NUMBERS: ${{ steps.prs.outputs.numbers }}
         run: |
@@ -130,6 +155,7 @@ jobs:
           AUTO_RISK_LOW: ${{ inputs.auto-risk-low && '1' || '' }}
           AUTO_RISK_BASE: ${{ inputs.risk-base }}
           REQUIRED_RUNS: ${{ inputs.required-runs }}
+          RISK_DAILY_LIMIT: ${{ inputs.risk-daily-limit }}
           REPO: ${{ github.repository }}
           NUMBERS: ${{ steps.prs.outputs.numbers }}
         run: python3 -I .ci-agents/automerge/decide.py "$REPO" $NUMBERS
@@ -139,7 +165,7 @@ jobs:
         continue-on-error: true
         env:
           READ_TOKEN: ${{ github.token }}
-          NOTIFY_TOKEN: ${{ steps.app.outputs.token }}
+          NOTIFY_TOKEN: ${{ steps.notify_app.outputs.token }}
           FALLBACK_USER: ${{ inputs.notify-user }}
           REPO: ${{ github.repository }}
           NUMBERS: ${{ steps.prs.outputs.numbers }}
