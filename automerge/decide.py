@@ -13,7 +13,8 @@ Fără AI: decide doar din starea PR-ului pe GitHub. PR-ul se unește dacă, pe 
 Cu AUTO_RISK_LOW=1 (oprit implicit), un `[FIX]` al lui Hefaistos fără eticheta `automerge` se
 unește totuși când clasificatorul (risk.py) îl dă `low` pe diff-ul de acum: aceleași condiții,
 dar `wip` și draft nu-l mai opresc. Un PR draft sau cu `wip` e întâi pus Ready și i se scoate
-`wip`; se unește la rularea următoare, după ce rulează din nou verificările pe Ready.
+`wip`, chiar dacă n-are încă `mentor-ok` (Mentor nu rulează pe draft: Ready îl pornește pe el, iar
+`mentor-ok` îl aduce); se unește la o rulare următoare, când toate condițiile sunt îndeplinite.
 
 Citirile se fac cu GITHUB_TOKEN (READ_TOKEN), merge-ul cu tokenul aplicației Argus (MERGE_TOKEN),
 legat de commit-ul verificat, ca un push venit între timp să nu fie unit nevăzut.
@@ -91,7 +92,8 @@ def why_not(repo: str, number: int, read: str, auto: bool = False) -> tuple[str 
         return "are " + ", ".join(sorted(labels & stop)), pr
     if "argus-ok" not in labels:
         return "n-are argus-ok", pr
-    if "mentor-ok" not in labels and "mentor-skip" not in labels:
+    pr["_mentor_pending"] = "mentor-ok" not in labels and "mentor-skip" not in labels
+    if pr["_mentor_pending"] and not pr["_by_risk"]:
         return "n-are mentor-ok", pr
     head, branch = pr["head"]["sha"], pr["head"]["ref"]
 
@@ -125,13 +127,17 @@ def why_not(repo: str, number: int, read: str, auto: bool = False) -> tuple[str 
             return f"{run['name']} s-a terminat cu {run['conclusion']} ({run['id']})", pr
 
     # GitHub computes mergeability lazily: read it again once it is known.
-    by_risk = pr["_by_risk"]
+    by_risk, pending = pr["_by_risk"], pr["_mentor_pending"]
     pr = api("GET", f"/repos/{repo}/pulls/{number}", read)
-    pr["_by_risk"] = by_risk
+    pr["_by_risk"], pr["_mentor_pending"] = by_risk, pending
     if pr["head"]["sha"] != head:
         return "a apărut un commit nou", pr
     if pr.get("mergeable") is not True:
         return f"GitHub nu-l dă unibil ({pr.get('mergeable_state')})", pr
+    # Mentor does not run on a draft: a low-risk repair waits for it as a draft only until it
+    # is taken out of draft (main() does that), then Mentor writes the sheet and sets mentor-ok.
+    if pr["_mentor_pending"] and not (pr["draft"] or any(lab["name"].lower() == "wip" for lab in pr["labels"])):
+        return "n-are mentor-ok", pr
     return None, pr
 
 
@@ -148,12 +154,18 @@ def ready(repo: str, pr: dict, token: str) -> str:
                 return f"n-am putut să-l pun Ready ({answer['errors'][0].get('message', '?')[:120]})."
         if any(lab["name"].lower() == "wip" for lab in pr["labels"]):
             api("DELETE", f"/repos/{repo}/issues/{number}/labels/wip", token)
-        api("POST", f"/repos/{repo}/issues/{number}/comments", token, {"body": (
-            "Risc mic (`risk.py`), Argus și Mentor curați, verificările trecute: scot `wip` și îl pun "
-            "Ready. Se unește la rularea următoare, după verificările de pe Ready. `no-merge` îl oprește.")})
+        if pr["_mentor_pending"]:
+            text = ("Risc mic (`risk.py`), Argus curat, verificările trecute: scot `wip` și îl pun Ready, ca "
+                    "să pornească Mentor (fișa și capturile; nu rulează pe draft). Se unește când Mentor e "
+                    "curat și verificările de pe Ready au trecut. `no-merge` îl oprește.")
+        else:
+            text = ("Risc mic (`risk.py`), Argus și Mentor curați, verificările trecute: scot `wip` și îl pun "
+                    "Ready. Se unește la rularea următoare, după verificările de pe Ready. `no-merge` îl oprește.")
+        api("POST", f"/repos/{repo}/issues/{number}/comments", token, {"body": text})
     except urllib.error.HTTPError as err:
         return f"n-am putut să-l pun Ready ({err.code})."
-    return "risc mic: scos din draft și `wip`, se unește la rularea următoare."
+    return ("risc mic: scos din draft și `wip`, pornește Mentor, se unește după el." if pr["_mentor_pending"]
+            else "risc mic: scos din draft și `wip`, se unește la rularea următoare.")
 
 
 def main() -> None:
