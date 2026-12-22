@@ -293,13 +293,13 @@ class TestRun(unittest.TestCase):
         self.assertIn("another night", summary)
 
     def test_open_reproductions_stop(self):
-        fake = FakeGitHub([issue(7, "[a] x")], waiting=15)
+        fake = FakeGitHub([issue(7, "[a] x")], waiting=24)
         self.run_queue(fake)
         self.assertEqual(len(fake.dispatched), 1)
-        fake = FakeGitHub([issue(7, "[a] x")], waiting=16)
+        fake = FakeGitHub([issue(7, "[a] x")], waiting=25)
         summary, _ = self.run_queue(fake)
         self.assertEqual(fake.dispatched, [])
-        self.assertIn("16 PR-uri", summary)
+        self.assertIn("25 PR-uri", summary)
 
     def test_dry_run_starts_nothing(self):
         fake = FakeGitHub([issue(n, f"[a] {n}") for n in range(1, 8)], active=[{"id": 1, "html_url": "u"}])
