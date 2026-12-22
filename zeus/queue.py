@@ -35,7 +35,7 @@ Environment: GITHUB_TOKEN (issues, pull requests, contents, actions read on REPO
 DISPATCH_TOKEN (actions write; only without --dry-run; the caller's GITHUB_TOKEN may
 dispatch a workflow of its own repository), VERSION (default 19.0), WORKFLOW (default
 hefaistos.yml), DAILY_LIMIT (default 30), WINDOW (default 20-05), RUN_MINUTES (default 90), NIGHT_LIMIT
-(default 45), OPEN_LIMIT (default 16),
+(default 45), OPEN_LIMIT (default 25),
 DISPATCHERS (default github-actions[bot],hefaistos-terrabit[bot]), NOW (ISO time, tests),
 GITHUB_STEP_SUMMARY, GITHUB_OUTPUT.
 """
@@ -389,7 +389,7 @@ def main(argv=None):
             "Mă opresc până la noapte: de verificat serverul și abonamentul Claude."
         )
         return finish(summary, number="")
-    open_limit = int(os.environ.get("OPEN_LIMIT", "16"))
+    open_limit = int(os.environ.get("OPEN_LIMIT", "25"))
     waiting = github.open_reproductions(version)
     if len(waiting) >= open_limit:
         summary.append(

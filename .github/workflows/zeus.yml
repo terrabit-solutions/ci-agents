@@ -67,7 +67,7 @@ on:
       open-limit:
         description: Zeus starts nothing while this many reproduction PRs are open.
         type: number
-        default: 16
+        default: 25
       repair-minutes:
         description: The longest a repair may take (the timeout of Hefaistos's job); none starts later than this before the window closes.
         type: number
