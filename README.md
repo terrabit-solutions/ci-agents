@@ -69,6 +69,8 @@ reviewed or what Mentor commits.
 - `fork-pr/`: `mirror.sh <owner/repo> <pr>`, run by a maintainer (their gh login, so the mirror PR
   starts the workflows) after reading a fork's diff; it refuses a diff touching `.github/`
   unless `ALLOW_GITHUB_CHANGES=1`, and moves the branch again after each push on the fork
+- `cancel-on-merge/`: `cancel.py` (lists and cancels the runs of the merged head, standard library only: the
+  VPS runners have no gh; red when the runs cannot be listed) and `caller.yml`, the workflow a suite copies
 - `pacioli/`: `comment.sh` (the only write Claude may make: one comment, which must open with
   `## Verificare Pacioli` and have one `Verdict:` line, gets the reviewed commit appended) and
   `release.sh` (takes `needs-pacioli` off when the verdict passes), `ask.sh` (review request to the
