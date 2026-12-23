@@ -202,7 +202,11 @@ class TestPublish(unittest.TestCase):
         self.assertEqual(patches[1][1]["title"], "[19.0][FIX] mod: Clear it")
         self.assertIn("Fixes #7", patches[1][1]["body"])
         self.assertNotIn("draft", patches[1][1])
-        labels.assert_called_once_with(8, ["wip", "needs-pacioli"])
+        labels.assert_called_once_with(8, ["needs-pacioli"])
+
+    def test_fix_without_accounting_gets_no_label(self):
+        _calls, labels = self.publish(self.result(report={"summary": "Clear it"}))
+        labels.assert_not_called()
 
     def test_partial_fix_does_not_close_the_issue(self):
         report = {"summary": "[FIX] mod: Clear it", "remaining": "the import"}
