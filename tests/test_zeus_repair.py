@@ -111,6 +111,36 @@ def at(text):
     return datetime.datetime.fromisoformat(text)
 
 
+class TestPulls(unittest.TestCase):
+    def github(self, pulls):
+        github = repair.GitHub("o/r", "x")
+        github.paths = []
+
+        def request(path, *args, **kwargs):
+            github.paths.append(path)
+            page = int(path.split("&page=")[1])
+            return pulls[(page - 1) * 100:page * 100]
+
+        github.request = request
+        return github
+
+    def test_the_pulls_are_read_once_for_all_the_issues(self):
+        now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        pulls = [pull(300 - n, 400 + n, state="closed", merged_at=now, created_at=now) for n in range(150)]
+        pulls.append(pull(5, 6, state="closed", created_at="2020-01-01T00:00:00Z"))
+        github = self.github(pulls)
+        self.assertEqual(len(github.hefaistos_pulls()), 150)
+        for issue in (400, 401, 549):
+            self.assertEqual(len(repair.merged_for(github, issue)), 1)
+        self.assertEqual(repair.merged_for(github, 6), [])
+        self.assertEqual(len(github.paths), 2)  # the two pages, once
+
+    def test_the_list_handed_out_is_a_copy(self):
+        github = self.github([pull(created_at=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))])
+        github.hefaistos_pulls().clear()
+        self.assertEqual(len(github.hefaistos_pulls()), 1)
+
+
 class TestPlan(unittest.TestCase):
     def plan(self, fake, now=NIGHT, **values):
         with env(**values):

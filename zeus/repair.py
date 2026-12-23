@@ -113,15 +113,20 @@ class GitHub(zq.GitHub):
         return list(self.pages(f"repos/{self.repo}/pulls?state=open"))
 
     def hefaistos_pulls(self, days=120):
-        """His PRs of the last months, open or not, the newest first."""
-        since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
-        found = []
-        for pr in self.pages(f"repos/{self.repo}/pulls?state=all&sort=created&direction=desc"):
-            if zq.parse_time(pr["created_at"]) < since:
-                break
-            if author(pr) == HEFAISTOS and issue_of(pr):
-                found.append(pr)
-        return found
+        """His PRs of the last months, open or not, the newest first. Read once: a command is
+        one short process and Zeus opens no PR, so the list does not change under it, and
+        merged_for asks for it again for every issue."""
+        read = self.__dict__.setdefault("_hefaistos_pulls", {})
+        if days not in read:
+            since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
+            found = []
+            for pr in self.pages(f"repos/{self.repo}/pulls?state=all&sort=created&direction=desc"):
+                if zq.parse_time(pr["created_at"]) < since:
+                    break
+                if author(pr) == HEFAISTOS and issue_of(pr):
+                    found.append(pr)
+            read[days] = found
+        return list(read[days])
 
     def open_issues_of(self, module, version):
         return [i for i in self.issues(version) if zq.module_of(i["title"]) == module]
