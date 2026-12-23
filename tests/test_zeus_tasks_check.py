@@ -56,8 +56,9 @@ class TestLists(unittest.TestCase):
         found = self.found([task(1)], {1: [said("TERRABIT SOLUTIONS SRL, Ana", "2026-12-22 09:00:00")]})
         self.assertEqual(found, {"unassigned": [], "waiting": [], "idle": [], "overdue": []})
 
-    def test_unassigned(self):
-        self.assertEqual(self.found([task(1, users=())])["unassigned"], [(1, 0)])
+    def test_unassigned_has_the_age_of_its_stage(self):
+        self.assertEqual(self.found([task(1, users=())])["unassigned"], [(1, 1)])
+        self.assertEqual(self.found([task(2, users=(), moved=False)])["unassigned"], [(2, 0)])
 
     def test_waiting_counts_working_days_and_sorts_the_longest_first(self):
         chats = {1: [said("Client SRL, Dan", "2026-12-21 09:00:00")],  # Monday: 2 working days
@@ -90,6 +91,17 @@ class TestSection(unittest.TestCase):
         lines, _ = tasks.section(found, "https://erp.example")
         self.assertIn("[#12 Raport 12 (Client SRL)](https://erp.example/web#id=12&model=project.task&view_type=form) 3 zile", lines[0])
         self.assertTrue(lines[1].endswith("fără responsabil: 0"))
+
+    def test_old_tasks_are_only_counted_and_do_not_flag(self):
+        found = {"unassigned": [(task(1, users=()), 400)], "waiting": [(task(2), 60), (task(3), 59)],
+                 "idle": [(task(4), 900)], "overdue": []}
+        lines, flagged = tasks.section(found)
+        self.assertTrue(flagged)  # task 3 is recent
+        self.assertIn("lucrătoare: 1 (#3 Task 3 (Client SRL) 59 zile); și 1 mai vechi de 60 de zile", lines[0])
+        self.assertEqual(lines[1], "- fără responsabil: 0; și 1 mai vechi de 60 de zile")
+        self.assertNotIn("#4", lines[2])
+        self.assertFalse(tasks.section(dict(found, waiting=[(task(2), 60)]))[1])
+        self.assertTrue(tasks.section(dict(found, waiting=[(task(2), 60)]), old_days=90)[1])
 
     def test_a_long_list_is_cut(self):
         found = {"unassigned": [(task(n, users=()), 0) for n in range(20)], "waiting": [], "idle": [], "overdue": []}

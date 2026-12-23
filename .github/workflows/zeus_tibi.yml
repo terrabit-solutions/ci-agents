@@ -46,6 +46,10 @@ on:
         description: Days after which a task still in a first stage is flagged.
         type: number
         default: 7
+      task-old-days:
+        description: Days after which a task in a list is an old one, only counted and never flagged.
+        type: number
+        default: 60
       dry-run:
         description: Only the run summary, no comment on the issue.
         type: boolean
@@ -90,4 +94,5 @@ jobs:
           TASKS: ${{ inputs.tasks }}
           TASK_REPLY_DAYS: ${{ inputs.task-reply-days }}
           TASK_NEW_DAYS: ${{ inputs.task-new-days }}
+          TASK_OLD_DAYS: ${{ inputs.task-old-days }}
         run: python3 -I .ci-agents/zeus/tibi_check.py ${{ inputs.dry-run && '--dry-run' || '' }}

@@ -11,6 +11,10 @@ the open tasks (state not done or cancelled, in a project, stage not folded):
   idle        - still in a first stage (NEW_STAGES) NEW_DAYS days after it got there;
   overdue     - the deadline has passed.
 
+A task that has been in a list for OLD_DAYS or more is an abandoned one, not today's work:
+it is only counted ("and 10 older than 60 days") and does not flag the report, so the same
+old tasks do not bury what is new. For the unassigned ones the age is that of their stage.
+
 The team is the internal users (res.users with share = False), by the name of their contact,
 as the chatter gives the author. Called by tibi_check.py, which adds the section to its report.
 
@@ -20,7 +24,8 @@ Tibi and the people share the user: the chatter of the tasks is read with a paus
 calls (TASK_PACE seconds), and a refusal (429) is waited out as long as its Retry-After says.
 
 Env (all optional): TASK_REPLY_DAYS (default 2), TASK_NEW_DAYS (7), TASK_NEW_STAGES (comma
-separated, default New), TASK_LIMIT (open tasks read, default 300), TASK_PACE (default 1.5).
+separated, default New), TASK_OLD_DAYS (60), TASK_LIMIT (open tasks read, default 300),
+TASK_PACE (default 1.5).
 """
 
 import datetime
@@ -83,12 +88,12 @@ def lists(tasks, chats, team, now, reply_days=2, new_days=7, new_stages=("New",)
     today = now.date()
     out = {"unassigned": [], "waiting": [], "idle": [], "overdue": []}
     for task in tasks:
+        moved = moment(task.get("date_last_stage_update"))
         if not task.get("user_ids"):
-            out["unassigned"].append((task, 0))
+            out["unassigned"].append((task, (today - moved.date()).days if moved else 0))
         since = waiting_since(chats.get(task["id"]) or [], team)
         if since and working_days(since.date(), today) >= reply_days:
             out["waiting"].append((task, working_days(since.date(), today)))
-        moved = moment(task.get("date_last_stage_update"))
         stage = (task.get("stage_id") or [0, ""])[1]
         if moved and stage in new_stages and (today - moved.date()).days >= new_days:
             out["idle"].append((task, (today - moved.date()).days))
@@ -100,25 +105,29 @@ def lists(tasks, chats, team, now, reply_days=2, new_days=7, new_stages=("New",)
     return out
 
 
-def section(found, base="", reply_days=2, new_days=7):
-    """(markdown lines, flagged): flagged when a customer waits or a task has nobody."""
+def section(found, base="", reply_days=2, new_days=7, old_days=60):
+    """(markdown lines, flagged): flagged when a customer waits or a task has nobody, and
+    that task is not an old one (old_days or more in its list)."""
+    fresh = {key: [row for row in rows if row[1] < old_days] for key, rows in found.items()}
 
-    def line(title, rows, unit):
+    def line(title, key, unit):
+        rows, old = fresh[key], len(found[key]) - len(fresh[key])
         shown = ", ".join(
             (f"[{label(t)}]({base}/web#id={t['id']}&model=project.task&view_type=form)" if base else label(t))
             + (f" {days} {unit}" if unit else "")
             for t, days in rows[:SHOWN]
         )
         more = f" și încă {len(rows) - SHOWN}" if len(rows) > SHOWN else ""
-        return f"- {title}: {len(rows)}" + (f" ({shown}{more})" if rows else "")
+        older = f"; și {old} mai vechi de {old_days} de zile" if old else ""
+        return f"- {title}: {len(rows)}" + (f" ({shown}{more})" if rows else "") + older
 
     lines = [
-        line(f"**clientul așteaptă răspuns** de cel puțin {reply_days} zile lucrătoare", found["waiting"], "zile"),
-        line("fără responsabil", found["unassigned"], ""),
-        line(f"în stadiul de început de cel puțin {new_days} zile", found["idle"], "zile"),
-        line("cu termenul depășit", found["overdue"], "zile"),
+        line(f"**clientul așteaptă răspuns** de cel puțin {reply_days} zile lucrătoare", "waiting", "zile"),
+        line("fără responsabil", "unassigned", ""),
+        line(f"în stadiul de început de cel puțin {new_days} zile", "idle", "zile"),
+        line("cu termenul depășit", "overdue", "zile"),
     ]
-    return lines, bool(found["waiting"] or found["unassigned"])
+    return lines, bool(fresh["waiting"] or fresh["unassigned"])
 
 
 # --- I/O --------------------------------------------------------------------------------
@@ -161,6 +170,7 @@ def collect(now, call=call, pause=sleep):
     """(markdown lines, flagged) of the section, read through MCP."""
     env = os.environ
     reply_days, new_days = int(env.get("TASK_REPLY_DAYS", "2")), int(env.get("TASK_NEW_DAYS", "7"))
+    old_days = int(env.get("TASK_OLD_DAYS", "60"))
     stages = tuple(s.strip() for s in env.get("TASK_NEW_STAGES", "New").split(",") if s.strip())
     limit = int(env.get("TASK_LIMIT", "300"))
     pace = float(env.get("TASK_PACE", "1.5"))
@@ -180,7 +190,7 @@ def collect(now, call=call, pause=sleep):
             chats[task["id"]] = call("read_chatter", model="project.task", record_id=task["id"], limit=20).get("messages") or []
     url = urllib.parse.urlsplit(env.get("MCP_URL", ""))
     base = f"{url.scheme}://{url.netloc}" if url.netloc else ""
-    lines, flagged = section(lists(tasks, chats, team, now, reply_days, new_days, stages), base, reply_days, new_days)
+    lines, flagged = section(lists(tasks, chats, team, now, reply_days, new_days, stages), base, reply_days, new_days, old_days)
     if total > len(tasks):
         lines.append(f"- citite doar primele {len(tasks)} din {total} taskuri deschise (`TASK_LIMIT`)")
     return [f"Taskuri deschise: {total}."] + lines, flagged
