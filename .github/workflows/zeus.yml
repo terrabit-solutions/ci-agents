@@ -261,8 +261,9 @@ jobs:
           github_token: ${{ github.token }}
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
           path_to_claude_code_executable: ${{ steps.claude-bin.outputs.path }}
-          # A run of Hefaistos that Zeus started wakes him with a bot as the actor.
-          allowed_bots: github-actions,hefaistos-terrabit,argus-terrabit,tibi-terrabit
+          # A run of Hefaistos wakes him with a bot as the actor: the one Zeus started, or the one
+          # a push of Argus, Mentor or Hefaistos to a pull request started.
+          allowed_bots: github-actions,hefaistos-terrabit,argus-terrabit,mentor-terrabit,tibi-terrabit
           prompt: |
             REPO: ${{ github.repository }}
             ${{ needs.plan.outputs.action == 'leftover' && 'ISSUE' || 'PR' }}: ${{ needs.plan.outputs.number }}
@@ -297,8 +298,9 @@ jobs:
           github_token: ${{ github.token }}
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
           path_to_claude_code_executable: ${{ steps.claude-bin.outputs.path }}
-          # A run of Hefaistos that Zeus started wakes him with a bot as the actor.
-          allowed_bots: github-actions,hefaistos-terrabit,argus-terrabit,tibi-terrabit
+          # A run of Hefaistos wakes him with a bot as the actor: the one Zeus started, or the one
+          # a push of Argus, Mentor or Hefaistos to a pull request started.
+          allowed_bots: github-actions,hefaistos-terrabit,argus-terrabit,mentor-terrabit,tibi-terrabit
           prompt: |
             REPO: ${{ github.repository }}
             ${{ needs.plan.outputs.action == 'leftover' && 'ISSUE' || 'PR' }}: ${{ needs.plan.outputs.number }}
@@ -331,8 +333,9 @@ jobs:
           github_token: ${{ github.token }}
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
           path_to_claude_code_executable: ${{ steps.claude-bin.outputs.path }}
-          # A run of Hefaistos that Zeus started wakes him with a bot as the actor.
-          allowed_bots: github-actions,hefaistos-terrabit,argus-terrabit,tibi-terrabit
+          # A run of Hefaistos wakes him with a bot as the actor: the one Zeus started, or the one
+          # a push of Argus, Mentor or Hefaistos to a pull request started.
+          allowed_bots: github-actions,hefaistos-terrabit,argus-terrabit,mentor-terrabit,tibi-terrabit
           prompt: |
             REPO: ${{ github.repository }}
             ISSUE: ${{ needs.plan.outputs.number }}
@@ -374,8 +377,9 @@ jobs:
           github_token: ${{ github.token }}
           path_to_bun_executable: ${{ steps.bun.outputs.path }}
           path_to_claude_code_executable: ${{ steps.claude-bin.outputs.path }}
-          # A run of Hefaistos that Zeus started wakes him with a bot as the actor.
-          allowed_bots: github-actions,hefaistos-terrabit,argus-terrabit,tibi-terrabit
+          # A run of Hefaistos wakes him with a bot as the actor: the one Zeus started, or the one
+          # a push of Argus, Mentor or Hefaistos to a pull request started.
+          allowed_bots: github-actions,hefaistos-terrabit,argus-terrabit,mentor-terrabit,tibi-terrabit
           prompt: |
             REPO: ${{ github.repository }}
             ISSUE: ${{ needs.plan.outputs.number }}
