@@ -6,7 +6,9 @@
 Runs on an agents runner, never where the suite's code ran. From <result_dir>/result.json
 (written by check_result.py) it:
   reproduced      commits the test files on <version>-repro-<issue> (Git Data API, on top
-                  of the version branch; the branch is created or reset), opens a draft PR
+                  of the version branch; the branch is created, or reset while it holds only
+                  the reproduction: with any other commit, a fix say, it is left as it is and
+                  only a comment is posted), opens a draft PR
                   (Argus leaves a [REPRO] a draft: its tests fail until the
                   fix is in) and comments on the issue with the link;
   not_reproduced  comments on the issue what was tried and what data is missing;
@@ -16,6 +18,8 @@ Without result.json (the job failed) it posts a short technical-failure comment,
 with TECHNICAL: zeus/queue.py does not count the first one as a try.
 
 It never writes to 18.0, 19.0 or 20.0: the only ref it touches matches ^\\d+\\.0-repro-\\d+$.
+The paths of result.json are checked again here (path_problem): the runner that wrote them
+ran the suite's code.
 
 Environment: GH_TOKEN, GITHUB_REPOSITORY, NUMBER, VERSION, RUN_URL, ASSISTED_BY.
 """
@@ -91,6 +95,40 @@ def details(summary, text, lang=""):
     return f"<details><summary>{summary}</summary>\n\n{fence}{lang}\n{text}\n{fence}\n</details>"
 
 
+def path_problem(path, module):
+    """Why a reproduction may not publish this path, or None. The runner that wrote the
+    result ran the suite's code, so what check_result.py allowed there is checked again."""
+    if (isinstance(path, str) and re.fullmatch(r"[A-Za-z0-9_./@+-]+", path) and ".." not in path.split("/")
+            and re.fullmatch(r"[A-Za-z0-9_]+", str(module))
+            and path.startswith(f"{module}/tests/") and path.endswith(".py")):
+        return None
+    return f"change outside {module}/tests/ (or not a .py file): {path!r}"
+
+
+def checked_files(result_dir, result):
+    """The files of the result, or the end of the run when one of them may not be published."""
+    files = result.get("files")
+    if not isinstance(files, list):
+        sys.exit("refusing to publish: result.json has no list of files")
+    refused = [p for p in (path_problem(path, result.get("module")) for path in files) if p]
+    refused += [f"not a plain file: {path}" for path in files if not refused
+                and (os.path.islink(os.path.join(result_dir, "files", path))
+                     or not os.path.isfile(os.path.join(result_dir, "files", path)))]
+    if refused:
+        sys.exit(f"refusing to publish: {refused}")
+    return files
+
+
+def only_reproduction(branch):
+    """Does the branch hold nothing but the reproduction? A merge of the version branch (the
+    repair's gate makes one) is no work either; a fix, or anything a person pushed, is."""
+    compared = api("GET", f"repos/{REPO}/compare/{urllib.parse.quote(VERSION)}...{urllib.parse.quote(branch)}")
+    commits = compared.get("commits") or []
+    if compared.get("ahead_by", 0) > len(commits):
+        return False
+    return all(len(c.get("parents") or []) > 1 or c["commit"]["message"].startswith("[REPRO]") for c in commits)
+
+
 def test_code(result_dir, result):
     parts = []
     for path in result["files"]:
@@ -100,9 +138,14 @@ def test_code(result_dir, result):
 
 
 def push_branch(result_dir, result, message):
+    """The branch and the new commit's sha; the sha is None when the branch was left as it is."""
     branch = f"{VERSION}-repro-{NUMBER}"
     if not re.fullmatch(r"\d+\.0-repro-\d+", branch):
         sys.exit(f"refusing to write the ref {branch}")
+    ref = f"heads/{branch}"
+    exists = bool(api("GET", f"repos/{REPO}/git/ref/{ref}", allow=(404,)))
+    if exists and not only_reproduction(branch):
+        return branch, None
     base = api("GET", f"repos/{REPO}/git/ref/heads/{urllib.parse.quote(VERSION)}")["object"]["sha"]
     base_tree = api("GET", f"repos/{REPO}/git/commits/{base}")["tree"]["sha"]
     tree = []
@@ -114,8 +157,7 @@ def push_branch(result_dir, result, message):
     new_tree = create_tree(base_tree, tree)
     commit = api("POST", f"repos/{REPO}/git/commits",
                  {"message": message, "tree": new_tree, "parents": [base]})
-    ref = f"heads/{branch}"
-    if api("GET", f"repos/{REPO}/git/ref/{ref}", allow=(404,)):
+    if exists:
         api("PATCH", f"repos/{REPO}/git/refs/{ref}", {"sha": commit["sha"], "force": True})
     else:
         api("POST", f"repos/{REPO}/git/refs", {"ref": f"refs/{ref}", "sha": commit["sha"]})
@@ -131,6 +173,7 @@ def main():
                 "not a verdict on the bug). See the run; set `repro` to try again.")
         return
     result = json.load(open(path))
+    result["files"] = checked_files(result_dir, result)
     report = result.get("report") or {}
     module = result["module"]
     verdict = result["verdict"]
@@ -151,7 +194,21 @@ def main():
         message = (f"[REPRO] {module}: {title}\n\n"
                    f"Test that reproduces #{NUMBER}; it fails until the bug is fixed.\n\n"
                    f"Refs #{NUMBER}\n\nAssisted-by: {ASSISTED_BY}")
+        if not result["files"]:
+            sys.exit("refusing to publish: a reproduction without a test file")
         branch, sha = push_branch(result_dir, result, message)
+        owner = REPO.split("/")[0]
+        existing = api("GET", f"repos/{REPO}/pulls?state=open&head={owner}:{urllib.parse.quote(branch)}")
+        if sha is None:
+            where = existing[0]["html_url"] if existing else f"branch `{branch}`"
+            comment(f"Reproduced again, but `{branch}` holds more than the reproduction (a fix, or commits "
+                    f"of a person), so it was left as it is: {where}. To have the test rewritten, close the "
+                    f"PR and delete the branch, then set `repro` again.\n\n"
+                    f"{report.get('demonstrates') or summary}\n\n{test_code(result_dir, result)}")
+            if accounting:
+                add_labels(NUMBER, ["needs-pacioli"])
+            print("reproduced: branch kept, it holds other commits")
+            return
         body = (
             f"Reproduces #{NUMBER} with a failing test. **Only the test, not the fix**: the tests "
             f"of this PR fail until the fix is added on this branch.\n\n"
@@ -161,8 +218,6 @@ def main():
             f"Last run on `{VERSION}`: {result['outcome']} ({result['detail']}).\n\n"
             f"{log}\n\nRefs #{NUMBER}\n\nAssisted-by: {ASSISTED_BY}"
         )
-        owner = REPO.split("/")[0]
-        existing = api("GET", f"repos/{REPO}/pulls?state=open&head={owner}:{urllib.parse.quote(branch)}")
         if existing:
             pr = existing[0]
             api("PATCH", f"repos/{REPO}/pulls/{pr['number']}", {"body": body})
