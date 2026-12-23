@@ -40,7 +40,8 @@ def said(ident, login, body="text", at="2026-12-14T09:00:00Z"):
 
 
 class Fake:
-    def __init__(self, pulls=None, comments=None, files=(TEST,), accepted=5, active=(), open_prs=None, failed=0, related=()):
+    def __init__(self, pulls=None, comments=None, files=(TEST,), accepted=5, active=(), open_prs=None, failed=0, related=(), commits=None):
+        self._commits = [{"author": user(repair.HEFAISTOS)}] if commits is None else list(commits)
         self.repo = "o/r"
         self.pulls = pulls if pulls is not None else [pull()]
         self._comments = comments or {}
@@ -67,6 +68,9 @@ class Fake:
 
     def comments(self, number):
         return self._comments.get(number, [])
+
+    def commits(self, number):
+        return self._commits
 
     def reviews(self, number):
         return []
@@ -124,8 +128,18 @@ class TestPlan(unittest.TestCase):
 
     def test_what_is_left_alone(self):
         for pr in (pull(labels=("needs-pacioli", "argus-ok")), pull(labels=("argus-ok", "repara")), pull(labels=()),
-                   pull(draft=False), pull(user=user("ana")), pull(state="closed")):
+                   pull(user=user("ana")), pull(state="closed")):
             self.assertEqual(self.plan(Fake([pr]))[0], "none", pr)
+
+    def test_a_ready_pr_is_still_his(self):
+        self.assertEqual(self.plan(Fake([pull(draft=False)]))[:2], ("judge", 8))
+        agents = [{"author": user(repair.HEFAISTOS)}, {"author": user("mentor-terrabit[bot]")}]
+        self.assertEqual(self.plan(Fake(commits=agents))[0], "judge")
+
+    def test_a_commit_of_a_person_takes_the_pr_over(self):
+        for author in (user("ana"), None):
+            commits = [{"author": user(repair.HEFAISTOS)}, {"author": author}]
+            self.assertEqual(self.plan(Fake(commits=commits))[0], "none", author)
 
     def test_only_at_night_and_not_after_two_failures(self):
         self.assertEqual(self.plan(Fake(), now=DAY)[0], "none")

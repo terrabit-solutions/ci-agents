@@ -2,8 +2,8 @@ name: argus
 
 # Argus, the AI review of a suite's pull requests: it comments, approves a clean head, requests
 # changes on a blocking issue and fails its check while blocking or important issues are left
-# (a suite may make it required), and it moves a clean draft to Ready (not a PR of Hefaistos; label "wip" to keep it a draft). Called by .github/workflows/argus.yml of each suite (which sets the triggers). The
-# scripts come from this repository, the rules (ci-agents/argus/REVIEW.md) from the private
+# (a suite may make it required), and it moves a clean draft to Ready (not a [REPRO] of Hefaistos; label "wip" to keep it a draft). Called by
+# .github/workflows/argus.yml of each suite (which sets the triggers). The scripts come from this repository, the rules (ci-agents/argus/REVIEW.md) from the private
 # terrabit-solutions/terrabit-claude, plus the suite's own .github/argus/REVIEW.local.md from
 # its base branch, so a PR cannot change how it is reviewed.
 
@@ -541,13 +541,14 @@ jobs:
       # app token trigger workflows). Claude only reports the counts; this step decides, and
       # also counts the [blocant]/[important] comments Argus posted on this head, so a
       # misreported verdict can only hold a draft back. Label "wip" (any case, as contains()
-      # in the condition) to keep the draft. A PR opened by Hefaistos always stays a draft:
-      # a person marks it ready.
+      # in the condition) to keep the draft. A [REPRO] of Hefaistos also stays a draft:
+      # it holds only a failing test. The title is read after the
+      # review, since the repair renames the PR to [FIX] just after its push.
       # GitHub lets an app mark a PR ready only with contents write. Claude's token above
       # stays read-only; this one is made after Claude has finished, for that one call.
       - name: Argus token, to mark the draft ready
         id: ready-app
-        if: github.event.pull_request.draft && github.event.pull_request.user.login != 'hefaistos-terrabit[bot]' && !contains(github.event.pull_request.labels.*.name, 'wip')
+        if: github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'wip')
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
           client-id: Iv23liGeN7tupqZ8jQoZ # Argus Terrabit, public Client ID
@@ -631,10 +632,11 @@ jobs:
           [ "$inline_important" -gt "$important" ] && important=$inline_important
           echo "blocking=$blocking" >> "$GITHUB_OUTPUT"
           echo "important=$important" >> "$GITHUB_OUTPUT"
-          # The PR as it is now: same head, and whether wip was added meanwhile.
+          # The PR as it is now: same head, whether wip was added meanwhile, and whether it
+          # is still a reproduction without a fix.
           state=$(ghr "repos/$REPO/pulls/$PR_NUMBER" \
-            --jq '"\(.draft) \(.head.sha) \(any(.labels[]; .name | ascii_downcase == "wip"))"')
-          read -r now_draft now_head now_wip <<< "$state"
+            --jq '"\(.draft) \(.head.sha) \(any(.labels[]; .name | ascii_downcase == "wip")) \(.user.login == "hefaistos-terrabit[bot]" and (.title | contains("[REPRO]")))"')
+          read -r now_draft now_head now_wip now_repro <<< "$state"
           if [ "$now_head" != "$HEAD_SHA" ]; then
             echo "New commits during the review ($now_head): the next review decides."
             exit 0
@@ -655,7 +657,7 @@ jobs:
           fi
           ghr "repos/$REPO/issues/$PR_NUMBER/labels" -f "labels[]=argus-ok" --silent
           echo "Clean review: argus-ok."
-          if [ "$now_draft" != true ] || [ "$now_wip" = true ] || [ -z "$READY_TOKEN" ]; then
+          if [ "$now_draft" != true ] || [ "$now_wip" = true ] || [ "$now_repro" = true ] || [ -z "$READY_TOKEN" ]; then
             exit 0
           fi
           GH_TOKEN="$READY_TOKEN" gh pr ready "$PR_NUMBER" -R "$REPO"
