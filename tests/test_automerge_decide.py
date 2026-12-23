@@ -418,6 +418,38 @@ class TestRequiredRunSuccess(unittest.TestCase):
         jobs = [{"name": "unreleased-deps", "conclusion": "success"}, {"name": "test", "conclusion": "skipped"}]
         self.assertIn("jobul test din tests e skipped", self.judge_with(jobs=jobs))
 
+    MATRIX = "test (${{ matrix.name }})"
+
+    def shards(self, plan="success", gate="success", matrix="skipped", extra=()):
+        jobs = [{"name": "Detect unreleased dependencies", "conclusion": "success"},
+                {"name": "Plan test shards", "conclusion": plan},
+                {"name": "tests passed", "conclusion": gate},
+                {"name": self.MATRIX, "conclusion": matrix}]
+        return [j for j in jobs if j["conclusion"] != "absent"] + list(extra)
+
+    def test_empty_matrix_passes_when_plan_and_gate_succeeded(self):
+        self.assertIsNone(self.judge_with(jobs=self.shards()))
+
+    def test_empty_matrix_needs_plan_and_gate(self):
+        for name in ("plan", "gate"):
+            for conclusion in ("failure", "cancelled", "skipped", "neutral", None, "absent"):
+                reason = self.judge_with(jobs=self.shards(**{name: conclusion}))
+                self.assertIsNotNone(reason, (name, conclusion))
+
+    def test_matrix_that_did_not_end_well_still_blocks(self):
+        for conclusion in ("failure", "cancelled", "neutral", None):
+            reason = self.judge_with(jobs=self.shards(matrix=conclusion))
+            self.assertIn(f"jobul {self.MATRIX} din tests e {conclusion}", reason)
+
+    def test_only_the_unexpanded_matrix_job_may_be_skipped(self):
+        for name in ("test (website)", "test", "lint"):
+            reason = self.judge_with(jobs=self.shards(extra=[{"name": name, "conclusion": "skipped"}]))
+            self.assertIn(f"jobul {name} din tests e skipped", reason)
+
+    def test_empty_matrix_does_not_excuse_a_run_that_did_not_succeed(self):
+        for conclusion in ("failure", "cancelled", "skipped"):
+            self.assertIsNotNone(self.judge_with(conclusion, jobs=self.shards()), conclusion)
+
     def test_run_with_no_job_does_not_pass(self):
         self.assertIn("n-are niciun job", self.judge_with(jobs=[]))
 

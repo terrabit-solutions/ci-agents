@@ -48,7 +48,9 @@ on:
         description: >-
           Comma separated names of the workflows that must have a run on the PR's head before it
           merges (a head with no run at all does not pass); each must end in `success`, with no
-          job skipped or neutral. A name the repository has no workflow for is not required.
+          job skipped or neutral, except an empty test matrix (job `test (matrix.name)`) when
+          `Plan test shards` and `tests passed` succeeded in the same run. A name the repository
+          has no workflow for is not required.
           Empty: none required.
         type: string
         default: tests
