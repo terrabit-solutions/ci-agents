@@ -7,7 +7,7 @@ Runs on an agents runner, never where the suite's code ran. From <result_dir>/re
 (written by check_result.py) it:
   reproduced      commits the test files on <version>-repro-<issue> (Git Data API, on top
                   of the version branch; the branch is created or reset), opens a draft PR
-                  (Argus never moves a Hefaistos PR to Ready: its tests fail until the
+                  (Argus leaves a [REPRO] a draft: its tests fail until the
                   fix is in) and comments on the issue with the link;
   not_reproduced  comments on the issue what was tried and what data is missing;
   odoo_bug        comments that the fault is in standard Odoo, with the test, no PR.

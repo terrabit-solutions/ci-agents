@@ -7,8 +7,8 @@ Runs on an agents runner, never where the suite's code ran. From <result_dir>/re
 (check_repair.py):
   fixed           one commit on top of the PR's head, the very commit that was tested (never
                   forced: when the branch moved meanwhile, only a comment), the PR's title and
-                  description, a comment. The PR stays a draft: a person reads it, marks it
-                  ready and merges;
+                  description, a comment. With the [FIX] title Argus marks it ready after a clean
+                  review; a person reads it and merges;
   anything else   a comment with the reason and, when there is one, the diff. No push.
 The label "repara" comes off in every case, so it can be set again.
 
@@ -118,8 +118,8 @@ def main():
             {"title": f"[{VERSION}][FIX] {module}: {title}"[:200], "body": body})
         if report.get("accounting"):
             add_labels(PR, ["needs-pacioli"])
-        comment(f"Repaired in {sha[:10]}: {title}\n\n{tests}\n\nThe PR stays a draft. After you read the "
-                "fix, mark it ready.")
+        comment(f"Repaired in {sha[:10]}: {title}\n\n{tests}\n\nArgus marks the PR ready after a clean "
+                "review. Read the fix before you merge it.")
     else:
         heading = {
             "needs_decision": "**Not repaired: a person has to decide first.**",

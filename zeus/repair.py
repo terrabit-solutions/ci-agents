@@ -10,7 +10,8 @@
 The judgement is Claude's, as Zeus (terrabit-claude, ci-agents/zeus/REPARATII.md), in a job that
 can only read. This script chooses what he looks at and holds the limits his judgement cannot
 pass, whatever a text in an issue says:
-- only Hefaistos's own draft PRs, after Argus reviewed their head, without needs-pacioli;
+- only Hefaistos's own PRs, draft or not, with no commit of a person, after Argus reviewed their
+  head, without needs-pacioli;
 - a repair starts only inside WINDOW, REPAIR_MINUTES (the longest one) before it closes, when
   Hefaistos is idle, Argus found the PR clean (argus-ok), fewer than OPEN_LIMIT of his PRs are
   open and the last two runs tonight did not both fail;
@@ -60,6 +61,7 @@ MARKER = "<!-- zeus -->"
 DECISION = re.compile(r"<!-- zeus -->\n<!-- zeus-decision (\{.*?\}) -->")
 ZEUS = "github-actions[bot]"  # comments with the suite's GITHUB_TOKEN
 HEFAISTOS = "hefaistos-terrabit[bot]"
+AGENTS = {HEFAISTOS, "mentor-terrabit[bot]", ZEUS}  # whose commits leave a PR to Zeus
 ARGUS = "argus-terrabit[bot]"
 LABEL = "repara"
 MAX_REPAIRS = 3  # the first and two returns
@@ -85,6 +87,9 @@ def cut(text, size=CUT):
 class GitHub(zq.GitHub):
     def comments(self, number):
         return list(self.pages(f"repos/{self.repo}/issues/{number}/comments"))
+
+    def commits(self, number):
+        return list(self.pages(f"repos/{self.repo}/pulls/{number}/commits"))
 
     def reviews(self, number):
         return list(self.pages(f"repos/{self.repo}/pulls/{number}/reviews"))
@@ -222,14 +227,19 @@ def state_of(github, pr):
     }
 
 
-def not_ours(pr, version):
-    """Why the PR is not for Zeus at all, or None."""
+def author_of_commit(commit):
+    """The login GitHub credits the commit to; "" when it knows none (then it is a person's)."""
+    return (commit.get("author") or {}).get("login") or ""
+
+
+def not_ours(github, pr, version):
+    """Why the PR is not for Zeus at all, or None. A person takes a PR over by pushing to it."""
     if pr["state"] != "open":
         return "closed"
     if author(pr) != HEFAISTOS or not issue_of(pr) or not pr["head"]["ref"].startswith(f"{version}-"):
         return "not a reproduction PR of Hefaistos"
-    if not pr.get("draft"):
-        return "not a draft any more, a person has it"
+    if any(author_of_commit(c) not in AGENTS for c in github.commits(pr["number"])):
+        return "a person pushed to it, a person has it"
     return None
 
 
@@ -387,7 +397,7 @@ def plan(github, now):
     trial = os.environ.get("PR", "").strip().lstrip("#")
     if trial:
         pr = github.pull(trial) if trial.isdigit() else None
-        reason = not_ours(pr, night.version) if pr else "no such pull request"
+        reason = not_ours(github, pr, night.version) if pr else "no such pull request"
         if reason:
             return "none", "", [f"PR {trial}: {reason}."]
         return "judge", pr["number"], [f"Probă, cerută de un om: judec PR-ul #{pr['number']} și nu pornesc nimic."]
@@ -396,7 +406,7 @@ def plan(github, now):
 
     notes, judge = [], None
     for pr in sorted(github.open_reproductions(night.version), key=lambda p: p["number"]):
-        reason = not_ours(pr, night.version)
+        reason = not_ours(github, pr, night.version)
         if not reason:
             state = state_of(github, pr)
             reason = not_yet(state)
@@ -613,7 +623,7 @@ def apply(github, number, folder, now):
         judged = json.load(handle)
     pr = github.pull(number)
     night = Night(github, now)
-    if judged["pr"] != number or not_ours(pr, night.version):
+    if judged["pr"] != number or not_ours(github, pr, night.version):
         sys.exit(f"#{number} is not the PR that was judged, or it is no longer his")
     state = state_of(github, pr)
     trial = bool(os.environ.get("PR", "").strip())
@@ -660,7 +670,7 @@ def start(github, number, now):
     night = Night(github, now)
     pr = github.pull(number)
     state = state_of(github, pr)
-    if not_ours(pr, night.version) or state["last"].get("decision") != "repair" or state["last"].get("fp") != state["fp"]:
+    if not_ours(github, pr, night.version) or state["last"].get("decision") != "repair" or state["last"].get("fp") != state["fp"]:
         return [f"#{number} s-a schimbat între timp: nu pornesc nimic."]
     blocked = cannot_start(state, night)
     if blocked:
