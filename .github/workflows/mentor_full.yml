@@ -560,18 +560,7 @@ jobs:
       - name: Critical or major findings? (round 1)
         id: findings1
         if: steps.select.outputs.count != '0'
-        run: |
-          python3 - <<'EOF'
-          import json, os
-          try:
-              data = json.load(open(".mentor-verify.json"))
-          except (OSError, ValueError):
-              data = []
-          serious = [f for m in data for f in m.get("findings", []) if f.get("severity") in ("critic", "major")]
-          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
-              fh.write(f"fix={'true' if serious else 'false'}\n")
-          print(f"{len(serious)} constatări critice sau majore")
-          EOF
+        run: python3 -I .ci-agents/mentor/verify_left.py round .mentor-verify.json
       - name: Mentor author - fixes the findings (round 1)
         id: fix1
         if: steps.findings1.outputs.fix == 'true'
@@ -633,18 +622,7 @@ jobs:
       - name: Critical or major findings? (round 2)
         id: findings2
         if: steps.findings1.outputs.fix == 'true'
-        run: |
-          python3 - <<'EOF'
-          import json, os
-          try:
-              data = json.load(open(".mentor-verify.json"))
-          except (OSError, ValueError):
-              data = []
-          serious = [f for m in data for f in m.get("findings", []) if f.get("severity") in ("critic", "major")]
-          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
-              fh.write(f"fix={'true' if serious else 'false'}\n")
-          print(f"{len(serious)} constatări critice sau majore")
-          EOF
+        run: python3 -I .ci-agents/mentor/verify_left.py round .mentor-verify.json
       - name: Mentor author - fixes the findings (round 2)
         id: fix2
         if: steps.findings2.outputs.fix == 'true'
@@ -706,18 +684,7 @@ jobs:
       - name: Critical or major findings? (round 3)
         id: findings3
         if: steps.findings2.outputs.fix == 'true'
-        run: |
-          python3 - <<'EOF'
-          import json, os
-          try:
-              data = json.load(open(".mentor-verify.json"))
-          except (OSError, ValueError):
-              data = []
-          serious = [f for m in data for f in m.get("findings", []) if f.get("severity") in ("critic", "major")]
-          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
-              fh.write(f"fix={'true' if serious else 'false'}\n")
-          print(f"{len(serious)} constatări critice sau majore")
-          EOF
+        run: python3 -I .ci-agents/mentor/verify_left.py round .mentor-verify.json
       - name: Mentor author - fixes the findings (round 3)
         id: fix3
         if: steps.findings3.outputs.fix == 'true'
@@ -809,18 +776,11 @@ jobs:
           COUNT: ${{ steps.select.outputs.count }}
         run: |
           if [ "$COUNT" != 0 ]; then
-            left=$(python3 - <<'EOF'
-          import json
-          try:
-              data = json.load(open(".mentor-verify.json"))
-          except (OSError, ValueError):
-              data = None
-          print("?" if data is None else sum(
-              1 for m in data for f in m.get("findings", []) if f.get("severity") in ("critic", "major")))
-          EOF
-            )
+            # A module the checker did not report counts as a finding: an empty or partial
+            # .mentor-verify.json is not a clean check.
+            left=$(python3 -I .ci-agents/mentor/verify_left.py left .mentor-modules.json .mentor-verify.json)
             if [ "$left" != 0 ]; then
-              echo "Findings left after the last check ($left): no mentor-ok, the merge stays manual."
+              echo "Findings or unchecked modules left after the last check ($left): no mentor-ok, the merge stays manual."
               exit 0
             fi
           fi

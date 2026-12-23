@@ -74,7 +74,8 @@ reviewed or what Mentor commits.
   `release.sh` (takes `needs-pacioli` off when the verdict passes), `ask.sh` (review request to the
   consultant on `De clarificat`) and `consultant_answers.sh` (what the consultant wrote), run by the workflow
 - `mentor/`: `select_modules.py`, `review_check.py` (the review's checks without AI), `push_commit.py`, `push_screenshots.py`, `pr_comment.py`,
-  `show_sessions.py`, `carry_result.py`
+  `show_sessions.py`, `carry_result.py`, `verify_left.py` (what the last check left open: the critical and
+  major findings, plus each selected module the checker did not report, so an empty report gives no `mentor-ok`)
 
 - `tests/`: the scripts' tests, `python3 -m unittest discover -s tests` (`.github/workflows/tests.yml`)
 
