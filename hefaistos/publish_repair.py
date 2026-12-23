@@ -7,8 +7,8 @@ Runs on an agents runner, never where the suite's code ran. From <result_dir>/re
 (check_repair.py):
   fixed           one commit on top of the PR's head, the very commit that was tested (never
                   forced: when the branch moved meanwhile, only a comment), the PR's title and
-                  description, a comment. The PR stays a draft with "wip": a person reads it,
-                  takes the label off and merges;
+                  description, a comment. The PR stays a draft: a person reads it, marks it
+                  ready and merges;
   anything else   a comment with the reason and, when there is one, the diff. No push.
 The label "repara" comes off in every case, so it can be set again.
 
@@ -116,9 +116,10 @@ def main():
         )
         api("PATCH", f"repos/{REPO}/pulls/{PR}",
             {"title": f"[{VERSION}][FIX] {module}: {title}"[:200], "body": body})
-        add_labels(PR, ["wip"] + (["needs-pacioli"] if report.get("accounting") else []))
+        if report.get("accounting"):
+            add_labels(PR, ["needs-pacioli"])
         comment(f"Repaired in {sha[:10]}: {title}\n\n{tests}\n\nThe PR stays a draft. After you read the "
-                "fix, take `wip` off and mark it ready.")
+                "fix, mark it ready.")
     else:
         heading = {
             "needs_decision": "**Not repaired: a person has to decide first.**",

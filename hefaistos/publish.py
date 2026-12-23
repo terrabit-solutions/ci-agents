@@ -7,7 +7,7 @@ Runs on an agents runner, never where the suite's code ran. From <result_dir>/re
 (written by check_result.py) it:
   reproduced      commits the test files on <version>-repro-<issue> (Git Data API, on top
                   of the version branch; the branch is created or reset), opens a draft PR
-                  (label wip, so Argus does not move it to Ready: its tests fail until the
+                  (Argus never moves a Hefaistos PR to Ready: its tests fail until the
                   fix is in) and comments on the issue with the link;
   not_reproduced  comments on the issue what was tried and what data is missing;
   odoo_bug        comments that the fault is in standard Odoo, with the test, no PR.
@@ -171,7 +171,8 @@ def main():
                 "title": f"[{VERSION}][REPRO] {module}: {title}"[:200],
                 "head": branch, "base": VERSION, "body": body, "draft": True,
             })
-        add_labels(pr["number"], ["wip"] + (["needs-pacioli"] if accounting else []))
+        if accounting:
+            add_labels(pr["number"], ["needs-pacioli"])
         comment(f"Reproduced: {pr['html_url']} (draft, test only, commit {sha[:10]}).\n\n"
                 f"{report.get('demonstrates') or summary}\n\n{others}".rstrip())
     elif verdict == "odoo_bug":
