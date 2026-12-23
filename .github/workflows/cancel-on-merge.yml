@@ -9,6 +9,10 @@ name: cancel-on-merge
 on:
   workflow_call:
     inputs:
+      agents-ref:
+        description: Branch or tag of terrabit-solutions/ci-agents for the script.
+        type: string
+        default: main
       runs-on:
         description: >-
           JSON runner labels, e.g. '"ubuntu-latest"' for a suite outside the org. Empty: the
@@ -37,19 +41,15 @@ jobs:
       KEEP: ${{ inputs.keep-workflows }}
       SELF_RUN: ${{ github.run_id }}
     steps:
+      - name: Checkout the script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: terrabit-solutions/ci-agents
+          ref: ${{ inputs.agents-ref }}
+          path: .ci-agents
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: cancel-on-merge
+      # Python, not gh: the VPS runners have no gh, and a pipe from a missing gh ended green.
       - name: Cancel the runs of the merged head
-        run: |
-          cancelled=0
-          for status in queued in_progress waiting pending requested; do
-            gh api --paginate "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&status=$status&per_page=100" \
-              --jq '.workflow_runs[] | [.id, .name] | @tsv' |
-            while IFS=$'\t' read -r id name; do
-              [ "$id" = "$SELF_RUN" ] && continue
-              case " $KEEP " in *" $name "*) continue ;; esac
-              if gh api -X POST "repos/$REPO/actions/runs/$id/cancel" >/dev/null 2>&1; then
-                echo "cancelled $id ($name)"
-              else
-                echo "could not cancel $id ($name)"
-              fi
-            done
-          done
+        run: python3 -I .ci-agents/cancel-on-merge/cancel.py
