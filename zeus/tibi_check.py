@@ -21,6 +21,9 @@ Three checks, once a day after Tibi's last run:
 4. The project tasks (tasks_check.py): the customer follows most of them too. Open tasks
    with nobody responsible, with a customer's message unanswered, left in a first stage, or
    past their deadline. Skipped with TASKS=false.
+5. The load (load_check.py): for each colleague the open tickets and tasks, what the agents
+   handed over and the hours in timesheets; for each agent the handoffs of the register and
+   the runs of its workflows. Only figures: it never flags. Skipped with LOAD=false.
 
 The report goes to the run summary. With something to flag, also as a comment on one open
 issue of REPO ("Zeus: verificarea lui Tibi", found by its marker), created when missing.
@@ -29,7 +32,8 @@ Zeus never restarts Tibi and never writes to the helpdesk: the MCP tools it call
 Env: MCP_URL, MCP_KEY, GITHUB_TOKEN (actions read, issues write on REPO), REPO, WORKFLOW
 (default tibi.yml), START (YYYY-MM-DD; default 4 days ago, as tibi.yml), SEEN_FILE,
 TIBI_ENABLED, TIBI_LEVEL, REVIEW_DAYS (default 5), NOW (ISO time, for a rerun of a past day),
-TASKS (default true) and the TASK_* of tasks_check.py.
+TASKS (default true) and the TASK_* of tasks_check.py, LOAD (default true) and the LOAD_* of
+load_check.py.
 """
 
 import argparse
@@ -44,6 +48,7 @@ import urllib.request
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import load_check  # noqa: E402
 import tasks_check  # noqa: E402
 
 RO = ZoneInfo("Europe/Bucharest")
@@ -262,7 +267,7 @@ def ids(numbers):
     return ", ".join(f"#{n}" for n in numbers) or "niciunul"
 
 
-def report(now, enabled, level, start, new, runs_found, backlog, due, errors, tasks=None):
+def report(now, enabled, level, start, new, runs_found, backlog, due, errors, tasks=None, load=None):
     """(markdown, flagged)."""
     day = now.astimezone(RO).date()
     lines = [f"## Zeus: verificarea lui Tibi, {day.strftime('%d.%m.%Y')}", ""]
@@ -310,6 +315,8 @@ def report(now, enabled, level, start, new, runs_found, backlog, due, errors, ta
         task_lines, task_flagged = tasks
         lines += ["", "**4. Taskurile din proiecte**"] + task_lines
         flagged |= task_flagged
+    if load is not None:
+        lines += ["", "**5. Încărcarea**"] + load
     if errors:
         lines += ["", "**Nu s-a putut citi:**"] + [f"- {e}" for e in errors]
     return "\n".join(lines) + "\n", flagged
@@ -360,14 +367,17 @@ def main(argv=None):
     except Exception as error:  # noqa: BLE001
         errors.append(f"tichetele care stau pe loc: {str(error).splitlines()[0][:150]}")
 
-    tasks = None
+    tasks, kept = None, {}
     if os.environ.get("TASKS", "true") == "true":
         try:
-            tasks = tasks_check.collect(now)
+            tasks = tasks_check.collect(now, keep=kept)
         except Exception as error:  # noqa: BLE001
             errors.append(f"taskurile din proiecte: {str(error).splitlines()[0][:150]}")
 
-    text, flagged = report(now, enabled, level, start, new, runs_found, backlog, due, errors, tasks)
+    # only figures: what it cannot read is said in its own lines, never as an error of the report
+    load = load_check.collect(now, kept.get("waiting")) if os.environ.get("LOAD", "true") == "true" else None
+
+    text, flagged = report(now, enabled, level, start, new, runs_found, backlog, due, errors, tasks, load)
     if not flagged:
         text += "\nNimic de semnalat: niciun comentariu pe issue.\n"
     elif not args.dry_run:

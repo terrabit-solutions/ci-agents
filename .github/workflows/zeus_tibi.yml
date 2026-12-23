@@ -5,7 +5,8 @@ name: zeus-tibi
 # nor skipped (seen.txt) after two scheduled runs, today's missing or failed runs of tibi.yml
 # against the VPS cron's slots, and what is left (stale tickets its review has not reached,
 # answers and follow-ups due), and the open project tasks that need somebody (zeus/tasks_check.py:
-# a customer's message unanswered, nobody responsible, left in a first stage, past the deadline).
+# a customer's message unanswered, nobody responsible, left in a first stage, past the deadline),
+# and the load of each colleague and of each agent (zeus/load_check.py, figures only).
 # The report goes to the run summary and, when there is something
 # to flag, as a comment on one open issue of the caller ("Zeus: verificarea lui Tibi").
 # Called by terrabit-solutions/tibi (the MCP key and the seen.txt cache are there, and the
@@ -50,6 +51,14 @@ on:
         description: Days after which a task in a list is an old one, only counted and never flagged.
         type: number
         default: 60
+      load:
+        description: Also the load of each colleague and of each agent (figures only, never flagged).
+        type: boolean
+        default: true
+      load-days:
+        description: Days of timesheets, handoffs and runs the load section counts.
+        type: number
+        default: 7
       dry-run:
         description: Only the run summary, no comment on the issue.
         type: boolean
@@ -95,4 +104,6 @@ jobs:
           TASK_REPLY_DAYS: ${{ inputs.task-reply-days }}
           TASK_NEW_DAYS: ${{ inputs.task-new-days }}
           TASK_OLD_DAYS: ${{ inputs.task-old-days }}
+          LOAD: ${{ inputs.load }}
+          LOAD_DAYS: ${{ inputs.load-days }}
         run: python3 -I .ci-agents/zeus/tibi_check.py ${{ inputs.dry-run && '--dry-run' || '' }}

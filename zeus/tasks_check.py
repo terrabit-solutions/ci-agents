@@ -166,8 +166,12 @@ def call(tool, **arguments):
     return json.loads(text)
 
 
-def collect(now, call=call, pause=sleep):
-    """(markdown lines, flagged) of the section, read through MCP."""
+def collect(now, call=call, pause=sleep, keep=None):
+    """(markdown lines, flagged) of the section, read through MCP.
+
+    `keep`, a dict, gets "waiting": {user id: tasks of the user where a customer waits},
+    without the old ones, for the load section of the report.
+    """
     env = os.environ
     reply_days, new_days = int(env.get("TASK_REPLY_DAYS", "2")), int(env.get("TASK_NEW_DAYS", "7"))
     old_days = int(env.get("TASK_OLD_DAYS", "60"))
@@ -190,7 +194,13 @@ def collect(now, call=call, pause=sleep):
             chats[task["id"]] = call("read_chatter", model="project.task", record_id=task["id"], limit=20).get("messages") or []
     url = urllib.parse.urlsplit(env.get("MCP_URL", ""))
     base = f"{url.scheme}://{url.netloc}" if url.netloc else ""
-    lines, flagged = section(lists(tasks, chats, team, now, reply_days, new_days, stages), base, reply_days, new_days, old_days)
+    found = lists(tasks, chats, team, now, reply_days, new_days, stages)
+    if keep is not None:
+        keep["waiting"] = {}
+        for task, days in found["waiting"]:
+            for user in (task.get("user_ids") or []) if days < old_days else []:
+                keep["waiting"][user] = keep["waiting"].get(user, 0) + 1
+    lines, flagged = section(found, base, reply_days, new_days, old_days)
     if total > len(tasks):
         lines.append(f"- citite doar primele {len(tasks)} din {total} taskuri deschise (`TASK_LIMIT`)")
     return [f"Taskuri deschise: {total}."] + lines, flagged
