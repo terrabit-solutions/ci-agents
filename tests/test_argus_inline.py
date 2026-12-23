@@ -174,12 +174,42 @@ class FakeGh:
 class TestMain(unittest.TestCase):
     ENV = {"REPO": "terrabit-solutions/l10n_ro_ent", "PR_NUMBER": "1005", "HEAD_SHA": "abc123"}
 
-    def run_main(self, gh, line=14):
+    def run_main(self, gh, line=14, body=RULE_BODY):
         argv = ["inline.py", "--path", PATH, "--line", str(line), "--rule", "o20-is-company",
-                "--match", '"is_company"', "--body", RULE_BODY]
+                "--match", '"is_company"', "--body", body]
         with mock.patch.object(sys, "argv", argv), mock.patch.dict(os.environ, self.ENV), \
-                mock.patch.object(inline.subprocess, "run", gh), mock.patch("builtins.print"):
-            return inline.main()
+                mock.patch.object(inline.subprocess, "run", gh), mock.patch("builtins.print") as said:
+            code = inline.main()
+        self.said = " ".join(str(c.args[0]) for c in said.call_args_list)
+        return code
+
+    def test_body_without_its_severity_is_refused_before_any_call(self):
+        for body in ("Blocant: lipsește regula de acces.", "blocant - lipsește regula", "[blocant] lipsește regula",
+                     "🔴 blocant: lipsește regula", "**Important** lipsește regula", "Lipsește regula de acces.", " "):
+            with self.subTest(body=body):
+                gh = FakeGh(ADDS, [])
+                self.assertEqual(self.run_main(gh, body=body), 1)
+                self.assertEqual(gh.posted, [])
+                self.assertIn("Refuzat, nepostat", self.said)
+                self.assertIn("🔴 **blocant**", self.said)
+
+    def test_body_with_its_severity_is_posted(self):
+        for body in ("🔴 **blocant** Lipsește regula.", "🟠 **important** Lipsește regula.", "🟡 **minor**: typo",
+                     "**[blocant]** Lipsește regula.", "**[important]** x", "[Codex] [blocant] Lipsește regula."):
+            with self.subTest(body=body):
+                gh = FakeGh(ADDS, [])
+                self.assertEqual(self.run_main(gh, body=body), 0)
+                self.assertEqual(len(gh.posted), 1)
+
+    def test_what_the_verdict_counts_is_what_is_accepted(self):
+        """The jq `test` of argus.yml and SEVERITY read the blocking and important openings alike."""
+        workflow = (ROOT / ".github" / "workflows" / "argus.yml").read_text(encoding="utf-8")
+        self.assertIn(r'test("^(?:\\*\\*\\[|(?:🔴|🟠) \\*\\*)(blocant|important)")', workflow)
+        counted = inline.re.compile(r"^(?:\*\*\[|(?:🔴|🟠) \*\*)(blocant|important)")
+        for body in ("🔴 **blocant** x", "🟠 **important** x", "**[blocant]** x", "**[important]** x"):
+            self.assertTrue(inline.SEVERITY.match(body) and counted.match(body), body)
+        for body in ("🟡 **minor** x", "**[minor]** x", "[Codex] [blocant] x"):
+            self.assertTrue(inline.SEVERITY.match(body) and not counted.match(body), body)
 
     def test_posts_once_then_finds_its_thread(self):
         gh = FakeGh(ADDS, [])

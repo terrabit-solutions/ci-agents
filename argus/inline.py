@@ -9,6 +9,10 @@ docstring next to lines the PR only removed. This script refuses such comments:
 - --match, the code the comment is about, must be on a line the PR adds inside the range
   (with --context, also on a context line next to an added one): a pattern the PR only
   removes is not a finding, and a comment cannot land on an unrelated line;
+- the body must open with its severity, as REVIEW.md asks (🔴 **blocant**, 🟠 **important**,
+  🟡 **minor**; the older **[blocant]** form too): the verdict step of argus.yml counts the open
+  blocking and important threads by that opening, so a comment that words it otherwise would
+  not hold the PR back. Codex's findings open with [Codex] and are informative, not counted;
 - a comment is not posted again when a thread (resolved or not) of Argus or Mentor already
   has the same rule on the same file and the line it points at has not changed since.
 
@@ -30,6 +34,11 @@ BOTS = ("argus-terrabit[bot]", "mentor-terrabit[bot]")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 MARKER = re.compile(r"<!-- argus:rule=([\w.-]+);line=([0-9a-f]+) -->")
 SLUG = re.compile(r"^[\w.-]+$")
+# How a comment opens. The verdict step of argus.yml reads blocant and important with the same
+# forms (its jq `test`): change them together.
+SEVERITY = re.compile(r"^(?:\*\*\[(?:blocant|important|minor)\]\*\*"
+                      r"|(?:🔴 \*\*blocant|🟠 \*\*important|🟡 \*\*minor)\*\*"
+                      r"|\[Codex\] \[(?:blocant|important|minor)\])")
 # Context lines this far from an added line still count as the added line's context.
 NEAR = 3
 
@@ -116,6 +125,14 @@ def headline(body: str) -> str:
     return " ".join(MARKER.sub("", body or "").strip().split("\n", 1)[0].split())
 
 
+def severity_problem(body: str) -> str | None:
+    """Why the body cannot be counted by the verdict, or None."""
+    if SEVERITY.match(body or ""):
+        return None
+    return ("comentariul trebuie să înceapă cu severitatea, exact așa: `🔴 **blocant**`, "
+            "`🟠 **important**` sau `🟡 **minor**`, apoi textul.")
+
+
 def find_duplicate(comments: list, path: str, rule: str, digest: str, body: str) -> dict | None:
     """The thread that already says this, if any: same bot rule on the same file and line content.
 
@@ -153,6 +170,10 @@ def main() -> int:
     args = parser.parse_args()
     if not SLUG.match(args.rule):
         sys.exit("--rule: doar litere, cifre, `.`, `_` și `-`.")
+    reason = severity_problem(args.body)
+    if reason:
+        print(f"Refuzat, nepostat: {reason}")
+        return 1
     repo, number = os.environ["REPO"], os.environ["PR_NUMBER"]
     head = os.environ["HEAD_SHA"]
     start = args.start or args.line
