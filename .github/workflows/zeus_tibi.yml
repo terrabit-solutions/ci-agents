@@ -4,7 +4,9 @@ name: zeus-tibi
 # its last run. zeus/tibi_check.py, no AI: the New tickets Tibi neither analysed ([IRIS:ANALIZA])
 # nor skipped (seen.txt) after two scheduled runs, today's missing or failed runs of tibi.yml
 # against the VPS cron's slots, and what is left (stale tickets its review has not reached,
-# answers and follow-ups due). The report goes to the run summary and, when there is something
+# answers and follow-ups due), and the open project tasks that need somebody (zeus/tasks_check.py:
+# a customer's message unanswered, nobody responsible, left in a first stage, past the deadline).
+# The report goes to the run summary and, when there is something
 # to flag, as a comment on one open issue of the caller ("Zeus: verificarea lui Tibi").
 # Called by terrabit-solutions/tibi (the MCP key and the seen.txt cache are there, and the
 # report names customers: it stays in that private repository). The MCP tools it calls only read.
@@ -32,6 +34,18 @@ on:
         description: Working days after which a stale ticket's last Tibi review is too old.
         type: number
         default: 5
+      tasks:
+        description: Also the project tasks (the MCP key needs read and chatter on project.task).
+        type: boolean
+        default: true
+      task-reply-days:
+        description: Working days after which a customer's message on a task waits too long.
+        type: number
+        default: 2
+      task-new-days:
+        description: Days after which a task still in a first stage is flagged.
+        type: number
+        default: 7
       dry-run:
         description: Only the run summary, no comment on the issue.
         type: boolean
@@ -73,4 +87,7 @@ jobs:
           START: ${{ inputs.start }}
           REVIEW_DAYS: ${{ inputs.review-days }}
           SEEN_FILE: .tibi-state/seen.txt
+          TASKS: ${{ inputs.tasks }}
+          TASK_REPLY_DAYS: ${{ inputs.task-reply-days }}
+          TASK_NEW_DAYS: ${{ inputs.task-new-days }}
         run: python3 -I .ci-agents/zeus/tibi_check.py ${{ inputs.dry-run && '--dry-run' || '' }}
