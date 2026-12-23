@@ -139,6 +139,21 @@ class TestCollect(unittest.TestCase):
         self.assertTrue({t for t, _ in calls} <= {"search", "read_chatter"})  # nothing that writes
         self.assertEqual(self.pauses, [1.5])  # one pause for each chatter read
 
+    def test_keeps_the_waiting_tasks_of_each_user_without_the_old_ones(self):
+        calls, kept = [], {}
+
+        def call(tool, **arguments):
+            if tool == "search" and arguments["model"] == "res.users":
+                return {"records": USERS}
+            if tool == "search":
+                return {"records": [task(1, users=(1, 2)), task(2), task(3)][arguments["offset"]:], "total": 3}
+            day = {1: "2026-12-18", 2: "2026-12-17", 3: "2026-01-05"}[arguments["record_id"]]
+            return {"messages": [said("Client SRL, Dan", day + " 09:00:00")]}
+
+        with mock.patch.dict(os.environ, {"MCP_URL": "https://erp.example/mcp"}):
+            tasks.collect(NOW, call, calls.append, kept)
+        self.assertEqual(kept["waiting"], {1: 2, 2: 1})
+
     def test_the_tasks_are_read_in_pages(self):
         self.cap = 2
         (lines, _), calls = self.collect([task(n, partner=False) for n in range(1, 6)], {})
