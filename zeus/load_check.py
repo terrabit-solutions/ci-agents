@@ -18,9 +18,10 @@ The month, by colleague: the hours of the month against the timesheets and the e
               those of the person's public holiday lines, else LOAD_DAY_HOURS;
   so far    - the same, up to today;
   worked    - hours in timesheets of the month up to today, without time off;
-  estimated - allocated hours of the person's open tasks, and what is left of them.
-  Tickets have no estimate, and a task without allocated hours counts as zero: the section
-  says how many open tasks have one.
+  estimated - allocated hours of the person's open tasks and open tickets (the ticket has
+              the field of the task, from terrabit_timesheet_extension), and what is left.
+  A task or a ticket without allocated hours counts as zero: the section says how many of
+  the open ones have an estimate.
 
 Agents, from two places:
   the handoff register of Odoo (terrabit.zeus.handoff): received and done in the last
@@ -115,6 +116,11 @@ def month(names, today, holidays, off, off_so_far, worked, estimated, left, day_
     return sorted(rows, key=lambda row: (-row[3], row[0]))
 
 
+def plus(first, second):
+    """The sum of two {user id: number}."""
+    return {i: first.get(i, 0) + second.get(i, 0) for i in set(first) | set(second)}
+
+
 def register(recent, open_now):
     """Rows (agent, received, done, waiting, average duration or None) of the handoff register."""
     agents = {}
@@ -158,21 +164,23 @@ def number(value):
 
 
 def section(rows, agents, repos, days, unread=(), months=None, estimates=None):
-    """The markdown lines of the section. `estimates` is (open tasks with one, open tasks)."""
+    """The markdown lines of the section. `estimates` is (open tasks with one, open tasks,
+    open tickets with one or None when they could not be read, open tickets)."""
     lines = [f"Ultimele {days} zile pentru ore, predări și rulări; restul, starea de acum.", ""]
     if rows is not None:
         lines += ["| Coleg | Tichete | Taskuri | cu client în așteptare | Predări de la agenți | Ore pontate |", "|---|---|---|---|---|---|"]
         lines += [f"| {name} | {t} | {k} | {w} | {h} | {number(hours)} |" for name, t, k, w, h, hours in rows]
         lines.append("")
     if months is not None:
-        lines += ["| Luna, pe coleg | Ore disponibile în lună | până azi | Pontate | % din disponibil | Estimate pe taskuri | din care rămase |",
+        lines += ["| Luna, pe coleg | Ore disponibile în lună | până azi | Pontate | % din disponibil | Estimate pe taskuri și tichete | din care rămase |",
                   "|---|---|---|---|---|---|---|"]
         lines += [
             f"| {name} | {a} | {s} | {number(w)} | {str(p) + ' %' if p is not None else '-'} | {number(e)} | {number(rest)} |"
             for name, a, s, w, p, e, rest in months
         ]
         if estimates:
-            lines.append(f"Taskuri deschise cu ore estimate: {estimates[0]} din {estimates[1]}. Tichetele nu au estimare.")
+            tickets = f" Tichete deschise cu ore estimate: {estimates[2]} din {estimates[3]}." if estimates[2] is not None else ""
+            lines.append(f"Taskuri deschise cu ore estimate: {estimates[0]} din {estimates[1]}.{tickets}")
         lines.append("")
     if agents is not None:
         lines += ["| Agent (registrul de predări) | Primite | Terminate | În așteptare acum | Durată medie (min) |", "|---|---|---|---|---|"]
@@ -253,6 +261,10 @@ def collect(now, waiting=None, call=None, runs_of=runs_of):
     with_estimate = read("taskurile cu estimare", model="project.task", groupby=["project_id"], aggregates=["__count"],
                          domain=tasks_check.OPEN + [["allocated_hours", ">", 0]])
     every = read("taskurile deschise", model="project.task", groupby=["project_id"], aggregates=["__count"], domain=tasks_check.OPEN)
+    on_tickets = read("estimările tichetelor", model="helpdesk.ticket", domain=OPEN_TICKETS, groupby=["user_id"],
+                      aggregates=["allocated_hours:sum", "remaining_hours:sum", "__count"])
+    tickets_with = read("tichetele cu estimare", model="helpdesk.ticket", groupby=["team_id"], aggregates=["__count"],
+                        domain=OPEN_TICKETS + [["allocated_hours", ">", 0]])
     months = estimates = None
     if worked is not None and off is not None:
         names = {}
@@ -261,11 +273,14 @@ def collect(now, waiting=None, call=None, runs_of=runs_of):
         months = month(
             names, today, {i: (hours[i], counts.get(i, 0)) for i in hours}, totals(off, "user_id", "unit_amount:sum", names),
             totals(off_so_far, "user_id", "unit_amount:sum", names), totals(worked, "user_id", "unit_amount:sum", names),
-            totals(estimated, "user_ids", "allocated_hours:sum", names), totals(estimated, "user_ids", "remaining_hours:sum", names),
+            plus(totals(estimated, "user_ids", "allocated_hours:sum", names), totals(on_tickets, "user_id", "allocated_hours:sum", names)),
+            plus(totals(estimated, "user_ids", "remaining_hours:sum", names), totals(on_tickets, "user_id", "remaining_hours:sum", names)),
             float(env.get("LOAD_DAY_HOURS", "8")),
         )
     if with_estimate is not None and every is not None:
-        estimates = (sum(g.get("__count") or 0 for g in with_estimate), sum(g.get("__count") or 0 for g in every))
+        estimates = (sum(g.get("__count") or 0 for g in with_estimate), sum(g.get("__count") or 0 for g in every),
+                     sum(g.get("__count") or 0 for g in tickets_with) if tickets_with is not None else None,
+                     sum(g.get("__count") or 0 for g in tickets or []))
 
     recent = read("registrul de predări", model="terrabit.zeus.handoff", groupby=["to_agent", "state"],
                   aggregates=["__count", "duration:avg"], domain=[["create_date", ">=", f"{since.isoformat()} 00:00:00"]])
