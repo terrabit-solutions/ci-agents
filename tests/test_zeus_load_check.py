@@ -100,6 +100,11 @@ class TestCollect(unittest.TestCase):
             if arguments["model"] == "account.analytic.line" and arguments["domain"][0] == ["date", ">=", "2026-12-01"]:
                 off = "|" in arguments["domain"] or ["global_leave_id", "!=", False] in arguments["domain"]
                 return [{"user_id": ANA, "unit_amount:sum": 16 if off else 60, "__count": 2}]
+            if key == ("helpdesk.ticket", "team_id"):
+                return [{"team_id": [1, "T"], "__count": 1}]
+            if key == ("helpdesk.ticket", "user_id") and "allocated_hours:sum" in arguments["aggregates"]:
+                return [{"user_id": ANA, "allocated_hours:sum": 3, "remaining_hours:sum": -1.5, "__count": 2},
+                        {"user_id": DAN, "allocated_hours:sum": 2, "remaining_hours:sum": 2, "__count": 1}]
             if key == ("project.task", "project_id"):
                 return [{"project_id": [5, "P"], "__count": 1 if ["allocated_hours", ">", 0] in arguments["domain"] else 6}]
             if key == ("project.task", "user_ids") and "allocated_hours:sum" in arguments["aggregates"]:
@@ -122,10 +127,10 @@ class TestCollect(unittest.TestCase):
     def test_reads_grouped_and_only_reads(self):
         lines, calls = self.collect()
         self.assertEqual({tool for tool, _ in calls}, {"aggregate"})
-        self.assertEqual(len(calls), 13)
-        self.assertIn("| Ana | 168 | 120 | 60 | 50 % | 0 | 0 |", lines)
-        self.assertIn("| Dan | 184 | 136 | 0 | 0 % | 10 | 4 |", lines)
-        self.assertIn("Taskuri deschise cu ore estimate: 1 din 6. Tichetele nu au estimare.", lines)
+        self.assertEqual(len(calls), 15)
+        self.assertIn("| Ana | 168 | 120 | 60 | 50 % | 3 | -1,5 |", lines)
+        self.assertIn("| Dan | 184 | 136 | 0 | 0 % | 12 | 6 |", lines)
+        self.assertIn("Taskuri deschise cu ore estimate: 1 din 6. Tichete deschise cu ore estimate: 1 din 2.", lines)
         self.assertIn("| Dan | 0 | 6 | 2 | 1 | 0 |", lines)
         self.assertIn("| Ana | 2 | 0 | 0 | 0 | 12,5 |", lines)
         self.assertIn("| tibi | 1 | 0 | 30 |", lines)
@@ -137,6 +142,11 @@ class TestCollect(unittest.TestCase):
         self.assertIn(["date", "<=", "2026-12-23"], domain)
         self.assertIn(["date", ">=", "2026-12-17"], domain)
         self.assertIn(["holiday_id", "=", False], domain)
+
+    def test_a_server_without_the_ticket_estimate_keeps_the_tasks(self):
+        lines, _ = self.collect(fail={("helpdesk.ticket", "team_id")})
+        self.assertIn("Taskuri deschise cu ore estimate: 1 din 6.", lines)
+        self.assertIn("- nu s-a putut citi: tichetele cu estimare: The model is not available", lines)
 
     def test_a_reading_that_fails_is_named_and_the_rest_stays(self):
         lines, _ = self.collect(fail={("account.analytic.line", "user_id")}, runs_error=OSError("HTTP 403"))
