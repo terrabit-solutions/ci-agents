@@ -29,7 +29,14 @@ name: zeus
 # by a person, opens them as issues of their suites. The input `issue` asks for it at any hour.
 # The caller must grant issues: write, for the comment.
 #
-# Everything uses the caller's GITHUB_TOKEN: a workflow_dispatch is the one event that token
+# The night sheets (zeus/sheets.py, off unless `sheet-limit` is above 0): Zeus labels
+# "mentor-full" one PR that Mentor's review left red, so mentor_full.yml writes its sheet. One
+# try a PR, none pushed in the last `sheet-quiet-minutes`, no draft, wip, mentor-skip or
+# automerge. The suite must have a mentor_full.yml caller that answers to that label. No AI
+# in this job. The label is set with the Hefaistos app, since a label set with GITHUB_TOKEN
+# starts no workflow.
+#
+# Everything else uses the caller's GITHUB_TOKEN: a workflow_dispatch is the one event that token
 # may start in its own repository. The run it starts has github-actions[bot] as its sender,
 # which gate.py accepts through trusted-dispatchers.
 
@@ -76,6 +83,18 @@ on:
         description: How many of Zeus's proposals a person must have accepted (label "repara") before he starts repairs himself; 0 starts at once.
         type: number
         default: 0
+      sheet-limit:
+        description: The most PRs a night Zeus gives to Mentor's full flow, when the review left them red; 0 is off.
+        type: number
+        default: 0
+      sheet-minutes:
+        description: The longest a sheet is expected to take; none starts later than this before the window closes.
+        type: number
+        default: 120
+      sheet-quiet-minutes:
+        description: How long a PR must have had no push before Zeus gives it to Mentor.
+        type: number
+        default: 60
       model:
         description: Claude model Zeus judges with (opus, sonnet).
         type: string
@@ -513,4 +532,57 @@ jobs:
             python3 -I .ci-agents/zeus/queue.py --dry-run --nights 2 --per-night "$NIGHT_LIMIT" | tee -a "$GITHUB_STEP_SUMMARY"
           else
             python3 -I .ci-agents/zeus/queue.py
+          fi
+
+  sheets:
+    # Apart from the queue: Mentor and Hefaistos do not wait for each other.
+    if: inputs.sheet-limit > 0 && vars.HEFAISTOS_APP_CLIENT_ID != '' && github.event.inputs.pr == '' && github.event.inputs.issue == ''
+    # One at a time per suite, so the second sees the run the first one started.
+    concurrency:
+      group: zeus-sheets-${{ github.repository }}
+      cancel-in-progress: false
+    runs-on: ["self-hosted", "linux", "agents"]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      actions: read
+    steps:
+      - name: Checkout the Zeus script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: terrabit-solutions/ci-agents
+          ref: ${{ inputs.agents-ref }}
+          path: .ci-agents
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: zeus
+      # mentor_full.yml lists this app in allowed_bots, so Claude accepts the run it starts.
+      - name: Hefaistos token, for the label
+        id: label
+        if: ${{ !inputs.dry-run }}
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.HEFAISTOS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HEFAISTOS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
+      - name: Choose and label
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          LABEL_TOKEN: ${{ steps.label.outputs.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          WINDOW: ${{ inputs.window }}
+          SHEET_LIMIT: ${{ inputs.sheet-limit }}
+          SHEET_MINUTES: ${{ inputs.sheet-minutes }}
+          QUIET_MINUTES: ${{ inputs.sheet-quiet-minutes }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            python3 -I .ci-agents/zeus/sheets.py --dry-run
+          else
+            python3 -I .ci-agents/zeus/sheets.py
           fi
