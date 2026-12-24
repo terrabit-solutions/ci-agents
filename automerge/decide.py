@@ -36,6 +36,9 @@ Pe calea riscului se unesc cel mult RISK_DAILY_LIMIT PR-uri pe zi (UTC; implicit
 limită): testul și reparația vin de la același agent. Numărarea citește PR-urile unite azi și
 caută în comentariile lor marcajul ascuns RISK_MARK (sau textul vechi al comentariului de merge),
 deci cere doar `pull-requests: read`. Dacă numărarea nu se poate citi, PR-ul nu se unește.
+Limita e sigură doar dacă aceste merge-uri se fac pe rând în tot repo-ul. Cu DEFER_RISK=1 un PR gata
+de unit pe risc nu se unește aici: numărul lui iese în `risk` (GITHUB_OUTPUT), pentru jobul `risk` al
+workflow-ului, singurul care stă în coada comună, iar restul PR-urilor ies în `rest`.
 
 Citirile se fac cu GITHUB_TOKEN (READ_TOKEN), merge-ul cu tokenul aplicației Argus (MERGE_TOKEN),
 legat de commit-ul verificat, ca un push venit între timp să nu fie unit nevăzut.
@@ -368,14 +371,23 @@ def ready(repo: str, pr: dict, token: str, read: str) -> str:
             else "risc mic: scos din draft și `wip`, se unește la rularea următoare.")
 
 
+def write_outputs(deferred: list[int], rest: list[int]) -> None:
+    """`risk` (PRs left to the job that merges one at a time) and `rest`, for the next steps."""
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+            fh.write(f"risk={' '.join(map(str, deferred))}\nrest={' '.join(map(str, rest))}\n")
+
+
 def main() -> None:
     repo, numbers = sys.argv[1], sys.argv[2:]
     read, merge = os.environ["READ_TOKEN"], os.environ["MERGE_TOKEN"]
     method = os.environ.get("MERGE_METHOD", "merge")
     auto = os.environ.get("AUTO_RISK_LOW") == "1"
+    defer = os.environ.get("DEFER_RISK") == "1"
     limit, merged_today = risk_daily_limit(), None
-    lines = []
-    for number in dict.fromkeys(int(n) for n in numbers):
+    lines, deferred = [], []
+    wanted = list(dict.fromkeys(int(n) for n in numbers))
+    for number in wanted:
         reason, pr = why_not(repo, number, read, auto)
         if reason:
             lines.append(f"- #{number}: nu se unește, {reason}.")
@@ -383,6 +395,10 @@ def main() -> None:
         head = pr["head"]["sha"]
         if pr["_by_risk"] and (pr["draft"] or any(lab["name"].lower() == "wip" for lab in pr["labels"])):
             lines.append(f"- #{number}: {ready(repo, pr, merge, read)}")
+            continue
+        if pr["_by_risk"] and limit > 0 and defer:
+            deferred.append(number)
+            lines.append(f"- #{number}: gata de unit pe risc, trece în coada merge-urilor pe risc.")
             continue
         if pr["_by_risk"] and limit > 0:
             if merged_today is None:
@@ -409,6 +425,7 @@ def main() -> None:
             "Mentor curate, toate verificările trecute. Eticheta `no-merge` îl oprește pe un PR viitor."
             + ("\n\n" + RISK_MARK if pr["_by_risk"] else ""))})
         lines.append(f"- #{number}: unit pe {head[:9]}.")
+    write_outputs(deferred, [n for n in wanted if n not in deferred])
     text = "## Merge automat\n\n" + ("\n".join(lines) or "Niciun PR de verificat.") + "\n"
     print(text)
     if os.environ.get("GITHUB_STEP_SUMMARY"):

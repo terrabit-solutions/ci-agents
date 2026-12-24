@@ -73,12 +73,11 @@ jobs:
       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
        github.event.workflow_run.head_repository.full_name == github.repository) ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
-    # With auto-risk-low, one run at a time in the whole repository: the daily cap on merges on
-    # risk is counted from the merges already made, so two PRs checked at once could pass it.
-    # Without it, one run at a time per branch. `queue: max` keeps every waiting run (FIFO, up to
-    # 100) instead of the newest one cancelling the one before it, which here is another PR's.
+    # One run at a time per branch. `queue: max` keeps every waiting run (FIFO, up to 100; GitHub
+    # fails the ones above it at once, with no runner and no log). The group must stay per branch:
+    # on 24.12 one for the whole repository filled up with the runs of a dozen open PRs.
     concurrency:
-      group: automerge-${{ inputs.auto-risk-low && github.repository || github.event.workflow_run.head_branch || github.head_ref }}
+      group: automerge-${{ github.event.workflow_run.head_branch || github.head_ref }}
       cancel-in-progress: false
       queue: max
     runs-on: ${{ fromJSON(inputs.runs-on || '["self-hosted", "linux", "agents"]') }}
@@ -87,6 +86,8 @@ jobs:
       actions: read
       contents: read
       pull-requests: read
+    outputs:
+      risk: ${{ steps.merge.outputs.risk }}
     steps:
       - name: The pull requests to check
         id: prs
@@ -148,7 +149,9 @@ jobs:
           NUMBERS: ${{ steps.prs.outputs.numbers }}
         run: |
           for n in $NUMBERS; do python3 -I .ci-agents/automerge/risk.py "$REPO" "$n" --apply; done
+      # DEFER_RISK: a PR ready to merge on its risk alone is left to the `risk` job below.
       - name: Merge what is ready
+        id: merge
         if: steps.prs.outputs.numbers != ''
         env:
           READ_TOKEN: ${{ github.token }}
@@ -156,19 +159,91 @@ jobs:
           MERGE_METHOD: ${{ inputs.merge-method }}
           AUTO_RISK_LOW: ${{ inputs.auto-risk-low && '1' || '' }}
           AUTO_RISK_BASE: ${{ inputs.risk-base }}
+          DEFER_RISK: "1"
           REQUIRED_RUNS: ${{ inputs.required-runs }}
           RISK_DAILY_LIMIT: ${{ inputs.risk-daily-limit }}
           REPO: ${{ github.repository }}
           NUMBERS: ${{ steps.prs.outputs.numbers }}
         run: python3 -I .ci-agents/automerge/decide.py "$REPO" $NUMBERS
       # Never stops a merge nor fails the run: a missed notice shows in the next run's summary.
+      # A PR left to the `risk` job is announced there, only if it was not merged.
       - name: Tell the person in charge
-        if: ${{ !cancelled() && steps.prs.outputs.numbers != '' }}
+        if: >-
+          ${{ !cancelled() && steps.prs.outputs.numbers != '' &&
+          (steps.merge.outcome != 'success' || steps.merge.outputs.rest != '') }}
         continue-on-error: true
         env:
           READ_TOKEN: ${{ github.token }}
           NOTIFY_TOKEN: ${{ steps.notify_app.outputs.token }}
           FALLBACK_USER: ${{ inputs.notify-user }}
           REPO: ${{ github.repository }}
-          NUMBERS: ${{ steps.prs.outputs.numbers }}
+          NUMBERS: ${{ steps.merge.outputs.rest || steps.prs.outputs.numbers }}
+        run: python3 -I .ci-agents/automerge/notify.py "$REPO" $NUMBERS
+
+  # The merges on risk alone (`auto-risk-low`), one at a time in the whole repository: the daily
+  # cap is counted from the merges already made, so two PRs checked at once could pass it. Only
+  # the PRs `merge` found ready come here, and decide.py checks them again from the start.
+  risk:
+    needs: merge
+    if: needs.merge.outputs.risk != ''
+    concurrency:
+      group: automerge-risk-${{ github.repository }}
+      cancel-in-progress: false
+      queue: max
+    runs-on: ${{ fromJSON(inputs.runs-on || '["self-hosted", "linux", "agents"]') }}
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout the automerge script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: terrabit-solutions/ci-agents
+          ref: ${{ inputs.agents-ref }}
+          path: .ci-agents
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: automerge
+      - name: Argus token, to merge
+        id: app
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: Iv23liGeN7tupqZ8jQoZ # Argus Terrabit, public Client ID
+          private-key: ${{ secrets.ARGUS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Argus token, to notify
+        id: notify_app
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: Iv23liGeN7tupqZ8jQoZ # Argus Terrabit, public Client ID
+          private-key: ${{ secrets.ARGUS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
+      - name: Merge on risk, within the daily limit
+        env:
+          READ_TOKEN: ${{ github.token }}
+          MERGE_TOKEN: ${{ steps.app.outputs.token }}
+          MERGE_METHOD: ${{ inputs.merge-method }}
+          AUTO_RISK_LOW: "1"
+          AUTO_RISK_BASE: ${{ inputs.risk-base }}
+          REQUIRED_RUNS: ${{ inputs.required-runs }}
+          RISK_DAILY_LIMIT: ${{ inputs.risk-daily-limit }}
+          REPO: ${{ github.repository }}
+          NUMBERS: ${{ needs.merge.outputs.risk }}
+        run: python3 -I .ci-agents/automerge/decide.py "$REPO" $NUMBERS
+      - name: Tell the person in charge
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          READ_TOKEN: ${{ github.token }}
+          NOTIFY_TOKEN: ${{ steps.notify_app.outputs.token }}
+          FALLBACK_USER: ${{ inputs.notify-user }}
+          REPO: ${{ github.repository }}
+          NUMBERS: ${{ needs.merge.outputs.risk }}
         run: python3 -I .ci-agents/automerge/notify.py "$REPO" $NUMBERS

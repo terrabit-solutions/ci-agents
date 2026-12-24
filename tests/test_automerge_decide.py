@@ -4,7 +4,9 @@ Run from the repository root: python3 -m unittest discover -s tests
 """
 from __future__ import annotations
 
+import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -509,11 +511,13 @@ class TestDailyLimit(unittest.TestCase):
         with mock.patch.dict("os.environ", {"RISK_DAILY_LIMIT": "x"}):
             self.assertEqual(decide.risk_daily_limit(), 3)
 
-    def run_main(self, merged_today, limit="2", numbers=("7",), by_risk=True, count_error=False):
+    def run_main(self, merged_today, limit="2", numbers=("7",), by_risk=True, count_error=False, **env_more):
+        """`by_risk`: a bool for every PR, or the set of the numbers that merge on risk."""
         posted = []
 
         def fake_why_not(repo, number, read, auto=False):
-            return None, dict(make_pr(draft=False, labels=("argus-ok", "mentor-ok")), number=number, _by_risk=by_risk)
+            on_risk = by_risk if isinstance(by_risk, bool) else number in by_risk
+            return None, dict(make_pr(draft=False, labels=("argus-ok", "mentor-ok")), number=number, _by_risk=on_risk)
 
         def fake_api(method, path, token, data=None):
             posted.append((method, path, data))
@@ -524,7 +528,8 @@ class TestDailyLimit(unittest.TestCase):
                 raise decide.urllib.error.HTTPError("u", 403, "no", {}, None)
             return merged_today
 
-        env = {"READ_TOKEN": "r", "MERGE_TOKEN": "m", "RISK_DAILY_LIMIT": limit, "GITHUB_STEP_SUMMARY": ""}
+        env = {"READ_TOKEN": "r", "MERGE_TOKEN": "m", "RISK_DAILY_LIMIT": limit, "GITHUB_STEP_SUMMARY": "",
+               "GITHUB_OUTPUT": "", "DEFER_RISK": "", **env_more}
         with mock.patch.dict("os.environ", env), \
                 mock.patch.object(decide.sys, "argv", ["decide.py", "o/r", *numbers]), \
                 mock.patch.object(decide, "why_not", side_effect=fake_why_not), \
@@ -568,3 +573,41 @@ class TestDailyLimit(unittest.TestCase):
         text, posted, _ = self.run_main(0, count_error=True)
         self.assertIn("nu pot număra", text)
         self.assertEqual(posted, [])
+
+    def deferred(self, **kw):
+        with tempfile.NamedTemporaryFile("r") as out:
+            text, posted, counter = self.run_main(99, DEFER_RISK="1", GITHUB_OUTPUT=out.name, **kw)
+            return text, posted, counter, out.read()
+
+    def test_deferred_risk_merge_is_left_to_the_risk_job(self):
+        text, posted, counter, out = self.deferred()
+        self.assertIn("coada merge-urilor pe risc", text)
+        self.assertEqual(posted, [])
+        counter.assert_not_called()
+        self.assertEqual(out, "risk=7\nrest=\n")
+
+    def test_labelled_merge_is_not_deferred(self):
+        text, posted, _, out = self.deferred(numbers=("7", "8"), by_risk={7})
+        self.assertIn("#8: unit pe", text)
+        self.assertEqual([p for m, p, _ in posted if m == "PUT"], ["/repos/o/r/pulls/8/merge"])
+        self.assertEqual(out, "risk=7\nrest=8\n")
+
+    def test_without_a_limit_nothing_is_deferred(self):
+        text, _, _, out = self.deferred(limit="0")
+        self.assertIn("unit pe", text)
+        self.assertEqual(out, "risk=\nrest=7\n")
+
+
+class TestWorkflowQueues(unittest.TestCase):
+    """Only the merges on risk share a queue in the repository: a shared one for every run filled
+    up (GitHub keeps 100 waiting runs and fails the others)."""
+
+    def test_groups(self):
+        text = (Path(__file__).resolve().parent.parent / ".github/workflows/automerge.yml").read_text()
+        merge, risk = text.split("\n  merge:\n")[1].split("\n  risk:\n")
+        group = re.compile(r"^      group: (.*)$", re.MULTILINE)
+        self.assertEqual(group.findall(merge),
+                         ["automerge-${{ github.event.workflow_run.head_branch || github.head_ref }}"])
+        self.assertIn('DEFER_RISK: "1"', merge)
+        self.assertEqual(group.findall(risk), ["automerge-risk-${{ github.repository }}"])
+        self.assertNotIn("DEFER_RISK", risk)
