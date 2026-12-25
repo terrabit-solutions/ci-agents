@@ -22,8 +22,13 @@ def pr(title="[19.0][FIX] m: x", state="open", draft=False, sha="a" * 40, author
 
 
 def run(wid, status="completed", conclusion="success", created="2026-12-20T01:00:00Z", path=".github/workflows/t.yml"):
-    return {"workflow_id": wid, "name": f"w{wid}", "status": status, "conclusion": conclusion,
+    return {"workflow_id": wid, "id": wid * 100, "name": f"w{wid}", "status": status, "conclusion": conclusion,
             "created_at": created, "path": path}
+
+
+def job(name="argus / review", conclusion="failure", failed=("Set up job",), steps=("Set up job", "Review")):
+    return {"name": name, "conclusion": conclusion, "runner_name": "vm-agent-5",
+            "steps": [{"name": s, "conclusion": "failure" if s in failed else "skipped"} for s in steps]}
 
 
 CLEAN = {"argus-ok", "mentor-ok"}
@@ -92,7 +97,56 @@ class TestCiState(unittest.TestCase):
         self.assertEqual(notify.ci_state(runs)[0], "green")
 
 
+class TestRunnerFailures(unittest.TestCase):
+    def go(self, runs, jobs):
+        """jobs: run id -> list of jobs, or an HTTPError to raise."""
+        def fake_pages(path, token, key=None):
+            found = jobs[int(path.split("/")[-2])]
+            if isinstance(found, Exception):
+                raise found
+            return found
+
+        with mock.patch.object(notify.decide, "pages", side_effect=fake_pages):
+            return notify.runner_failures("o/r", runs, "r")
+
+    def test_died_in_set_up_job(self):
+        out = self.go([run(1), run(2, conclusion="failure")], {200: [job(), job("argus / codex", "success", ())]})
+        self.assertEqual(out, "argus / review (runner vm-agent-5)")
+
+    def test_no_step_at_all(self):
+        self.assertTrue(self.go([run(2, conclusion="failure")], {200: [job(steps=())]}))
+
+    def test_failed_in_its_own_step(self):
+        self.assertEqual(self.go([run(2, conclusion="failure")], {200: [job(failed=("Review",))]}), "")
+
+    def test_one_real_failure_keeps_it_red(self):
+        runs = [run(2, conclusion="failure"), run(3, conclusion="failure")]
+        self.assertEqual(self.go(runs, {200: [job()], 300: [job("tests", failed=("Run tests",))]}), "")
+
+    def test_cancelled_sibling_is_not_a_cause(self):
+        self.assertTrue(self.go([run(2, conclusion="failure")], {200: [job(), job("codex", "cancelled", ())]}))
+
+    def test_cancelled_run_is_not_the_runner(self):
+        self.assertEqual(self.go([run(2, conclusion="cancelled")], {200: [job("x", "cancelled", ())]}), "")
+
+    def test_run_without_jobs_or_unreadable(self):
+        import urllib.error
+        self.assertEqual(self.go([run(2, conclusion="startup_failure")], {200: []}), "")
+        err = urllib.error.HTTPError("x", 403, "x", {}, None)
+        self.assertEqual(self.go([run(2, conclusion="failure")], {200: err}), "")
+
+    def test_older_run_of_the_workflow_is_not_read(self):
+        runs = [run(1, conclusion="failure", created="2026-12-20T01:00:00Z"), run(1, created="2026-12-20T02:00:00Z")]
+        self.assertEqual(self.go(runs, {}), "")
+
+
 class TestReasons(unittest.TestCase):
+    def test_runner_failure_is_not_a_red_ci(self):
+        out = notify.reasons(pr(), {"argus-ok"}, ("infra", "argus / review (runner vm-agent-5)"))
+        self.assertEqual(list(out), ["ci-infra"])
+        self.assertIn("argus / review (runner vm-agent-5)", out["ci-infra"])
+        self.assertIn("Nu ține de codul PR-ului", out["ci-infra"])
+
     def test_ready_for_a_person(self):
         out = notify.reasons(pr(), CLEAN | {"wip", "risk-low"}, GREEN)
         self.assertEqual(list(out), ["ready"])
@@ -151,6 +205,20 @@ class TestSay(unittest.TestCase):
         self.assertIn("<!-- tb-notify:ready:bbbbbbbbb -->", calls[0][1]["body"])
         self.assertIn("anunțat", lines[-1])
 
+    def test_why_only_when_given(self):
+        _, calls = self.go("", {"ready": "Gata."})
+        self.assertIn("@ana, e nevoie de tine aici:", calls[0][1]["body"])
+        with mock.patch.object(notify.decide, "pages", return_value=[]), \
+                mock.patch.object(notify.decide, "api") as api:
+            notify.say("o/r", 5, pr(), ["ana"], {"ready": "Gata."}, "t", "r", why=notify.MINE)
+        self.assertIn("@ana, e nevoie de tine aici (bug-ul e al tău):", api.call_args_list[0].args[3]["body"])
+
+    def test_without_assign_only_the_comment(self):
+        with mock.patch.object(notify.decide, "pages", return_value=[]), \
+                mock.patch.object(notify.decide, "api") as api:
+            notify.say("o/r", 5, pr(), ["ana"], {"ci-infra": "Runner."}, "t", "r", assign=False)
+        self.assertEqual([c.args[1] for c in api.call_args_list], ["/repos/o/r/issues/5/comments"])
+
     def test_same_reason_same_commit_is_not_repeated(self):
         lines, calls = self.go("<!-- tb-notify:ready:bbbbbbbbb -->", {"ready": "Gata."})
         self.assertEqual(calls, [])
@@ -176,6 +244,55 @@ class TestSay(unittest.TestCase):
             lines = notify.say("o/r", 5, pr(), ["ana"], {"ready": "Gata."}, "t", "r")
         self.assertTrue(any("refuzat" in line for line in lines))
         self.assertTrue(any("anunțat" in line for line in lines))
+
+
+class TestMain(unittest.TestCase):
+    def go(self, body, jobs, labels=(), issue=None):
+        posted = []
+        head = {"title": "[19.0][FIX] m: x", "state": "open", "draft": False, "body": body, "user": user("bot"),
+                "head": {"sha": "c" * 40, "ref": "19.0-fix-x"}, "labels": [{"name": n} for n in labels]}
+
+        def fake_api(method, path, token, data=None):
+            if method == "POST":
+                posted.append((path, data))
+            return head if "/pulls/" in path else issue
+
+        def fake_pages(path, token, key=None):
+            return {"workflow_runs": [run(2, conclusion="failure")], "jobs": jobs}.get(key, [])
+
+        with mock.patch.object(notify.decide, "api", side_effect=fake_api), \
+                mock.patch.object(notify.decide, "pages", side_effect=fake_pages), \
+                mock.patch.object(sys, "argv", ["notify.py", "o/r", "5"]), \
+                mock.patch.dict("os.environ", {"READ_TOKEN": "r", "FALLBACK_USER": "admin"}, clear=True), \
+                mock.patch("builtins.print"):
+            notify.main()
+        return posted
+
+    def test_runner_failure_goes_to_the_fallback_alone(self):
+        issue = {"assignees": [user("ana")], "user": user("ana"), "author_association": "MEMBER"}
+        posted = self.go("Fixes #7", [job()], issue=issue)
+        self.assertEqual([p for p, _ in posted], ["/repos/o/r/issues/5/comments"])
+        self.assertIn("@admin, e nevoie de tine aici:", posted[0][1]["body"])
+        self.assertIn("<!-- tb-notify:ci-infra:ccccccccc -->", posted[0][1]["body"])
+        self.assertNotIn("ana", posted[0][1]["body"])
+
+    def test_runner_failure_and_pacioli_are_two_notices(self):
+        issue = {"assignees": [user("ana")], "user": user("ana"), "author_association": "MEMBER"}
+        posted = self.go("Fixes #7", [job()], labels=("needs-pacioli",), issue=issue)
+        bodies = [d["body"] for p, d in posted if p.endswith("/comments")]
+        self.assertEqual(len(bodies), 2)
+        self.assertIn("@admin", bodies[0])
+        self.assertIn("@ana, e nevoie de tine aici (bug-ul e al tău):", bodies[1])
+
+    def test_red_ci_without_an_issue_is_not_called_your_bug(self):
+        posted = self.go("", [job(failed=("Review",))])
+        self.assertIn("@admin, e nevoie de tine aici:", posted[0][1]["body"])
+        self.assertIn("tb-notify:ci-red", posted[0][1]["body"])
+
+    def test_red_ci_with_an_issue_is_the_owners_bug(self):
+        issue = {"assignees": [user("ana")], "user": user("ana"), "author_association": "MEMBER"}
+        posted = self.go("Fixes #7", [job(failed=("Review",))], issue=issue)
+        self.assertIn("@ana, e nevoie de tine aici (bug-ul e al tău):", posted[0][1]["body"])
 
 
 if __name__ == "__main__":
