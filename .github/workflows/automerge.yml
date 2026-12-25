@@ -73,13 +73,15 @@ jobs:
       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
        github.event.workflow_run.head_repository.full_name == github.repository) ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
-    # One run at a time per branch. `queue: max` keeps every waiting run (FIFO, up to 100; GitHub
-    # fails the ones above it at once, with no runner and no log). The group must stay per branch:
+    # One run at a time per branch, and only the newest one waits (GitHub's default: a new run
+    # cancels the one waiting before it). Each run reads the PR's state from the start, so the
+    # newest covers the ones it replaces. No `queue: max` here: on 25.12 it kept hundreds of
+    # repeated runs waiting ahead of the reviews on the same runners. decide.py ignores the
+    # automerge runs, so a cancelled one does not stop the merge. The group must stay per branch:
     # on 24.12 one for the whole repository filled up with the runs of a dozen open PRs.
     concurrency:
       group: automerge-${{ github.event.workflow_run.head_branch || github.head_ref }}
       cancel-in-progress: false
-      queue: max
     runs-on: ${{ fromJSON(inputs.runs-on || '["self-hosted", "linux", "agents"]') }}
     timeout-minutes: 10
     permissions:
