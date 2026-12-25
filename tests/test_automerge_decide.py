@@ -600,7 +600,8 @@ class TestDailyLimit(unittest.TestCase):
 
 class TestWorkflowQueues(unittest.TestCase):
     """Only the merges on risk share a queue in the repository: a shared one for every run filled
-    up (GitHub keeps 100 waiting runs and fails the others)."""
+    up (GitHub keeps 100 waiting runs and fails the others). Per branch only the newest run waits;
+    every merge on risk keeps its place."""
 
     def test_groups(self):
         text = (Path(__file__).resolve().parent.parent / ".github/workflows/automerge.yml").read_text()
@@ -611,3 +612,6 @@ class TestWorkflowQueues(unittest.TestCase):
         self.assertIn('DEFER_RISK: "1"', merge)
         self.assertEqual(group.findall(risk), ["automerge-risk-${{ github.repository }}"])
         self.assertNotIn("DEFER_RISK", risk)
+        settings = re.compile(r"^      (cancel-in-progress|queue): (.*)$", re.MULTILINE)
+        self.assertEqual(settings.findall(merge), [("cancel-in-progress", "false")])
+        self.assertEqual(settings.findall(risk), [("cancel-in-progress", "false"), ("queue", "max")])
