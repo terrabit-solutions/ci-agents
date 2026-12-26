@@ -392,8 +392,8 @@ class TestGuards(unittest.TestCase):
 class TestRequiredRunSuccess(unittest.TestCase):
     """A required workflow passes only as `success`, on the run and on each of its jobs."""
 
-    def judge_with(self, conclusion="success", jobs=None):
-        run = {"id": 1, "workflow_id": 1, "name": "tests", "status": "completed", "conclusion": conclusion,
+    def judge_with(self, conclusion="success", jobs=None, event="pull_request"):
+        run = {"id": 1, "workflow_id": 1, "name": "tests", "status": "completed", "conclusion": conclusion, "event": event,
                "created_at": "2026-12-20T01:00:00Z", "path": ".github/workflows/tests.yml"}
         jobs = [{"name": "test", "conclusion": "success"}] if jobs is None else jobs
         pr = make_pr(("automerge", "argus-ok", "mentor-ok"), draft=False)
@@ -451,6 +451,41 @@ class TestRequiredRunSuccess(unittest.TestCase):
     def test_empty_matrix_does_not_excuse_a_run_that_did_not_succeed(self):
         for conclusion in ("failure", "cancelled", "skipped"):
             self.assertIsNotNone(self.judge_with(conclusion, jobs=self.shards()), conclusion)
+
+    def with_coverage(self, conclusion="skipped", shard="success", **kw):
+        """The jobs of a suite's tests run: a shard that ran, the gate, and `coverage`."""
+        jobs = self.shards(matrix="absent", **kw)
+        return jobs + [{"name": "test (website)", "conclusion": shard}, {"name": "coverage", "conclusion": conclusion}]
+
+    def test_coverage_skipped_on_a_pull_request_passes(self):
+        self.assertIsNone(self.judge_with(jobs=self.with_coverage()))
+
+    def test_coverage_and_empty_matrix_skipped_together_pass(self):
+        coverage = [{"name": "coverage", "conclusion": "skipped"}]
+        self.assertIsNone(self.judge_with(jobs=self.shards(extra=coverage)))
+
+    def test_coverage_skipped_on_another_event_blocks(self):
+        for event in ("schedule", "workflow_dispatch", "push", "pull_request_target", None):
+            reason = self.judge_with(jobs=self.with_coverage(), event=event)
+            self.assertIn("jobul coverage din tests e skipped", reason or "", event)
+
+    def test_coverage_skipped_needs_plan_and_gate(self):
+        for name in ("plan", "gate"):
+            for conclusion in ("failure", "cancelled", "skipped", "neutral", None, "absent"):
+                reason = self.judge_with(jobs=self.with_coverage(**{name: conclusion}))
+                self.assertIsNotNone(reason, (name, conclusion))
+
+    def test_coverage_that_did_not_end_well_blocks(self):
+        for conclusion in ("failure", "cancelled", "neutral", None):
+            reason = self.judge_with(jobs=self.with_coverage(conclusion))
+            self.assertIn(f"jobul coverage din tests e {conclusion}", reason or "")
+
+    def test_skipped_coverage_does_not_excuse_another_job(self):
+        reason = self.judge_with(jobs=self.with_coverage(shard="skipped"))
+        self.assertIn("jobul test (website) din tests e skipped", reason or "")
+        for name in ("Coverage", "coverage (website)", "lint"):
+            jobs = self.with_coverage() + [{"name": name, "conclusion": "skipped"}]
+            self.assertIn(f"jobul {name} din tests e skipped", self.judge_with(jobs=jobs) or "")
 
     def test_run_with_no_job_does_not_pass(self):
         self.assertIn("n-are niciun job", self.judge_with(jobs=[]))
