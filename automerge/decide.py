@@ -14,10 +14,11 @@ Fără AI: decide doar din starea PR-ului pe GitHub. PR-ul se unește dacă, pe 
   lipsa rulării nu trece, un workflow absent din repo nu se cere, iar un PR care atinge doar ce
   sare workflow-ul de teste (documentație, traduceri, `scripts/`) nu are nevoie de rulare; o
   rulare cerută trece doar ca `success`, pe rulare și pe fiecare job al ei (`skipped` sau
-  `neutral`, de exemplu un job `test` sărit de un `if:`, nu ajung); singura excepție e matricea
-  de teste goală, jobul `test (${{ matrix.name }})` `skipped`, când `Plan test shards` și
-  `tests passed` din aceeași rulare sunt `success`; celelalte rulări pot fi și `skipped` sau
-  `neutral`;
+  `neutral`, de exemplu un job `test` sărit de un `if:`, nu ajung); singurele excepții, doar când
+  `Plan test shards` și `tests passed` din aceeași rulare sunt `success`, sunt matricea de teste
+  goală, jobul `test (${{ matrix.name }})` `skipped`, și, doar pe o rulare `pull_request`, jobul
+  `coverage` `skipped` (suitele măsoară coverage numai noaptea, pe `schedule`); celelalte rulări
+  pot fi și `skipped` sau `neutral`;
 - etichetele de oprire și `argus-ok`/`mentor-ok` se citesc din nou chiar înainte de merge, iar pe
   calea pe risc și cine a pus `wip` sau draft;
 - un commit al lui Mentor sare de cerința Argus doar dacă atinge numai fișe și capturi.
@@ -68,7 +69,9 @@ PASSED = {"success", "skipped", "neutral"}
 # The suites' tests workflow skips its whole shard matrix on a PR with no module to test: GitHub
 # then lists one job under the unexpanded name. It passes only next to the jobs that prove it.
 EMPTY_MATRIX = "test (${{ matrix.name }})"
-MATRIX_PROOF = {"Plan test shards", "tests passed"}
+# The suites measure coverage only in the nightly run (`schedule`): on a PR this job is always skipped.
+NIGHTLY_COVERAGE = "coverage"
+SKIP_PROOF = {"Plan test shards", "tests passed"}
 RISK_MARK = "<!-- tb-automerge:by-risk -->"
 RISK_TEXT = "riscul diff-ului e mic (`risk.py`), fără eticheta"  # merge comment before RISK_MARK
 AGENTS = {HEFAISTOS, "github-actions[bot]"}  # who may put `wip` or draft on a PR that merges on risk
@@ -199,8 +202,9 @@ def human_stop(repo: str, number: int, read: str, labels: set[str], draft: bool)
 def required_run_failed(repo: str, run: dict, read: str) -> str | None:
     """A required run passes only as `success`, and so must each of its jobs.
 
-    One exception: the empty shard matrix (EMPTY_MATRIX) may be `skipped` when the jobs in
-    MATRIX_PROOF succeeded in the same run, so on the same commit.
+    Two exceptions, only when the jobs in SKIP_PROOF succeeded in the same run, so on the same
+    commit: the empty shard matrix (EMPTY_MATRIX) may be `skipped`, and so may NIGHTLY_COVERAGE
+    on a `pull_request` run. Any other conclusion of theirs, or any other skipped job, blocks.
     """
     if run["conclusion"] != "success":
         return f"{run['name']} s-a terminat cu {run['conclusion']}, nu success ({run['id']})"
@@ -210,9 +214,14 @@ def required_run_failed(repo: str, run: dict, read: str) -> str | None:
         return f"nu pot citi joburile din {run['name']} ({run['id']})"
     if not jobs:
         return f"{run['name']} n-are niciun job rulat ({run['id']})"
-    proven = MATRIX_PROOF <= {job.get("name") for job in jobs if job.get("conclusion") == "success"}
+    proven = SKIP_PROOF <= {job.get("name") for job in jobs if job.get("conclusion") == "success"}
+    may_skip = set()
+    if proven:
+        may_skip.add(EMPTY_MATRIX)
+        if run.get("event") == "pull_request":
+            may_skip.add(NIGHTLY_COVERAGE)
     for job in jobs:
-        if proven and job.get("name") == EMPTY_MATRIX and job.get("conclusion") == "skipped":
+        if job.get("name") in may_skip and job.get("conclusion") == "skipped":
             continue
         if job.get("conclusion") != "success":
             return f"jobul {job.get('name')} din {run['name']} e {job.get('conclusion')}, nu success ({run['id']})"
