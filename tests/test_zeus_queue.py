@@ -104,12 +104,85 @@ class TestTitle(unittest.TestCase):
         gate = (ROOT / "hefaistos" / "gate.py").read_text()
         for title, module in (
             ("[sale_x] text", "sale_x"), ("TEST [sale_x] text", "sale_x"), ("[19.0] sale_x: text", "sale_x"),
-            ("sale_x: text", "sale_x"), ("[19.0] [sale_x] text", "sale_x"), ("Error: text", None), ("[19.0] text", None),
+            ("sale_x: text", "sale_x"), ("[19.0] [sale_x] text", "sale_x"), ("[19.0][20.0] sale_x: text", "sale_x"), ("Error: text", None), ("[19.0] text", None),
             ("[19.0] sale_x / sale_y: text", None), ("note: text", None),
         ):
             self.assertEqual(queue.module_of(title), module, title)
         # the gate reads the title with the same expression
         self.assertIn(queue.TITLE.pattern, gate)
+
+
+class TestVersions(unittest.TestCase):
+    def test_stated(self):
+        for title, body, versions in (
+            ("[19.0] sale_x: a", "", ["19.0"]),
+            ("[19.0][20.0] sale_x: a", "", ["19.0", "20.0"]),
+            ("sale_x: a (19.0)", "", ["19.0"]),
+            ("[20.0] sale_x: a (fix from 19.0 not ported)", "Also present on 19.0", ["20.0"]),
+            ("[sale_x] a", "**Module:** `sale_x` (19.0 and 20.0). Found by the port to 20.0", ["19.0", "20.0"]),
+            ("[sale_x] a", "**Modul:** `sale_x` (branch 19.0), `controllers/portal.py`.", ["19.0"]),
+            ("[sale_x] a", "Present on both **19.0** and **20.0**.", ["19.0", "20.0"]),
+            ("[sale_x] a", "so both 19.0 and 20.0 are affected", ["19.0", "20.0"]),
+            ("[sale_x] a", "Problema există identic pe 19.0.", ["19.0"]),
+        ):
+            self.assertEqual(queue.stated_versions(issue(1, title, body=body)), versions, (title, body))
+
+    def test_mentions_are_not_statements(self):
+        for body in (
+            "Found during the port of the 19.0 fixes to 20.0", "not present on 20.0", "Fixed in #3 (19.0)", None,
+            "the .pot exists on 19.0 but not on 20.0", "Module: `sale_x`, see 19.0.1.2.3",
+        ):
+            self.assertEqual(queue.stated_versions(issue(1, "[sale_x] a", body=body)), [], body)
+
+    def test_only_those_without_a_label(self):
+        issues = [
+            issue(1, "[19.0] sale_x: a", ("bug",)), issue(2, "[19.0] sale_x: a", ("bug", "20.0")),
+            issue(3, "[19.0] sale_x: a", ("bug", "no-repro")), issue(4, "[19.0] a", ("bug",), pull_request={"url": "x"}),
+            issue(5, "[sale_x] a", ("bug",)),
+        ]
+        github = mock.Mock()
+        github.bugs.return_value = issues
+        lines = "\n".join(queue.label_versions(github, "t"))
+        github.add_labels.assert_called_once_with(1, ["19.0"], "t")
+        self.assertIn("(1), de etichetat de un om: #5", lines)
+        github.add_labels.reset_mock()
+        queue.label_versions(github)
+        github.add_labels.assert_not_called()
+
+
+class TestFixes(unittest.TestCase):
+    def test_handles(self):
+        for text, expected in (
+            ("Refs #12, #7", True), ("**Refs #7** - x", True), ("Fixes #7", True), ("Closes: #7", True),
+            ("found while working on #7", False), ("Refs #77", False), ("Refs #1. See #7", False),
+            ("Refs dhongu/other#7", False),
+        ):
+            self.assertIs(queue.handles({"title": "t", "body": text}, 7), expected, text)
+
+    def test_order(self):
+        issues = [issue(n, "[a] x", ("bug", "19.0", f"P{n}")) for n in (1, 2, 3)]
+        fixes = {1: ([], [50]), 2: ([60], [])}
+        run = lambda limit: queue.choose(issues, "19.0", lambda i: False, lambda m: True, limit=limit,
+                                         fixes=lambda i: fixes.get(i["number"], ([], [])))
+        chosen, skipped = run(5)
+        self.assertEqual(numbers(chosen), [3, 1])
+        self.assertEqual([(i["number"], r) for i, r in skipped], [(2, "handled by the open PR #60")])
+        chosen, skipped = run(1)
+        self.assertEqual(numbers(chosen), [3])
+        self.assertIn((1, "maybe fixed by the merged PR #50, goes last"), [(i["number"], r) for i, r in skipped])
+
+    def test_pulls_of_the_version(self):
+        def event(number, state, merged, body, repo="o/r"):
+            return {"event": "cross-referenced", "source": {"issue": {
+                "number": number, "state": state, "title": "t", "body": body, "repository": {"full_name": repo},
+                "pull_request": {"merged_at": merged}}}}
+        github = queue.GitHub("o/r", "t")
+        github.pages = lambda path, key=None: iter([
+            event(1, "open", None, "Refs #9"), event(2, "closed", "2026", "Refs #9"), event(3, "closed", None, "Refs #9"),
+            event(4, "open", None, "see #9"), event(5, "open", None, "Refs #9"), event(6, "open", None, "Refs #9", "o/s"),
+        ])
+        github.request = lambda path, **kw: {"base": {"ref": "20.0" if path.endswith("/5") else "19.0"}}
+        self.assertEqual(github.fixes({"number": 9}, "19.0"), ([1], [2]))
 
 
 class TestTried(unittest.TestCase):
@@ -143,6 +216,12 @@ class TestWindow(unittest.TestCase):
 
 
 class FakeGitHub:
+    def bugs(self):
+        return []
+
+    def fixes(self, issue, version):
+        return [], []
+
     def __init__(self, issues=(), active=(), today=0, tried=(), runs=(), comments=(), waiting=0):
         self._comments = list(comments)
         self._waiting = [{"number": 100 + n} for n in range(waiting)]

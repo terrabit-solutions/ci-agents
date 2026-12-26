@@ -282,7 +282,7 @@ def main():
 
     # "TEST" before the module marks a trial issue (the probe of a new rule).
     # "[module] text", "[19.0] module: text", "module: text" (as zeus/queue.py).
-    match = re.match(r"\s*(?:TEST\b[\s:-]*)?(?:\[\d+\.0\]\s*)?(?:\[([a-z0-9_]+)\]|([a-z0-9]+_[a-z0-9_]+):)", issue["title"])
+    match = re.match(r"\s*(?:TEST\b[\s:-]*)?(?:\[\d+\.0\]\s*)*(?:\[([a-z0-9_]+)\]|([a-z0-9]+_[a-z0-9_]+):)", issue["title"])
     if not match:
         stop(
             "no [module] in the title",

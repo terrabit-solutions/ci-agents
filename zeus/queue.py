@@ -19,6 +19,18 @@ no "no-repro" and not tried yet: no comment of Hefaistos with a verdict, and few
 MAX_TECHNICAL technical failures. Order: P1, P2, P3, then no priority; at the same priority
 the oldest first.
 
+The version labels. A bug without any version label is never a candidate, so at every run inside
+the window Zeus first labels those whose text states the version: "[19.0]" or "(19.0)" in the
+title, or in the description a "Module: ... (19.0 and 20.0)" line, "present on 19.0", "19.0 and
+20.0 are affected". A version only mentioned ("found on the port to 20.0") is not a statement: the
+issue stays as it is and is listed in the summary, for a person. An issue that has a version
+label is never touched.
+
+Known fixes. An issue that an open PR to the version branch says it handles ("Refs #N", "Fixes
+#N") is left out while the PR is open. When such a PR is merged and the issue still open, the
+issue goes to the end of the queue: the PR may cover only a part of it (one PR "Refs" two bugs
+and fixes one), and only a reproduction tells.
+
 Zeus runs when a Hefaistos run ends (workflow_run) and every 30 minutes of the night, so
 the next issue starts as soon as Hefaistos is free. Only inside WINDOW (Romanian time, e.g.
 "20-05": from 20:00 to 05:00). The time decides how many issues a night gets: the last one
@@ -32,7 +44,7 @@ earlier when:
 An issue whose reproduction failed technically tonight is left for another night.
 
 Environment: GITHUB_TOKEN (issues, pull requests, contents, actions read on REPO), REPO (owner/name),
-DISPATCH_TOKEN (actions write; only without --dry-run; the caller's GITHUB_TOKEN may
+DISPATCH_TOKEN (actions and issues write; only without --dry-run; the caller's GITHUB_TOKEN may
 dispatch a workflow of its own repository), VERSION (default 19.0), WORKFLOW (default
 hefaistos.yml), DAILY_LIMIT (default 30), WINDOW (default 20-05), RUN_MINUTES (default 90), NIGHT_LIMIT
 (default 45), OPEN_LIMIT (default 25),
@@ -57,8 +69,19 @@ TECHNICAL = "<!-- hefaistos-technical -->"  # publish.py: the job failed, no ver
 MAX_TECHNICAL = 2
 MAX_FAILURES = 2  # in a row, tonight: Zeus stops until the next night
 # "[module] text", "[19.0] module: text", "module: text" (as gate.py).
-TITLE = re.compile(r"\s*(?:TEST\b[\s:-]*)?(?:\[\d+\.0\]\s*)?(?:\[([a-z0-9_]+)\]|([a-z0-9]+_[a-z0-9_]+):)")
+TITLE = re.compile(r"\s*(?:TEST\b[\s:-]*)?(?:\[\d+\.0\]\s*)*(?:\[([a-z0-9_]+)\]|([a-z0-9]+_[a-z0-9_]+):)")
 PRIORITIES = ("P1", "P2", "P3")
+_V = r"\*{0,2}\d{2}\.0\*{0,2}"
+_VS = rf"{_V}(?:(?:\s*,\s*|\s+(?:and|și|si)\s+){_V})*"
+VERSION_LABEL = re.compile(r"\d{2}\.0")
+# What counts as a statement of the version, not a mention of it.
+IN_TITLE = (re.compile(r"^\s*(?:TEST\b[\s:-]*)?((?:\[\d{2}\.0\]\s*)+)"), re.compile(r"(\(\d{2}\.0\))"))
+IN_BODY = (
+    re.compile(rf"^\W*Module?\b[^\n]*?\((?:branch(?:es)?\s+)?({_VS})\)", re.I | re.M),
+    re.compile(rf"(?<!not )\bpresent on (?:both )?({_VS})", re.I),
+    re.compile(rf"\bproblema există (?:identic |și )?pe ({_VS})", re.I),
+    re.compile(rf"({_VS}) are (?:both )?affected\b", re.I),
+)
 ACTIVE = ("queued", "in_progress", "waiting", "requested", "pending")
 
 
@@ -93,6 +116,32 @@ def refusal(issue, version):
     return None
 
 
+def stated_versions(issue):
+    """The versions the issue says it is about, [] when it states none."""
+    title, body = issue.get("title") or "", (issue.get("body") or "").replace("\r", "")
+    for patterns, text in ((IN_TITLE, title), (IN_BODY, body)):
+        found = {v for p in patterns for m in p.finditer(text) for v in VERSION_LABEL.findall(m.group(1))}
+        if found:
+            return sorted(found)
+    return []
+
+
+def without_version(issues):
+    """The open bugs with no version label (and not excluded with no-repro)."""
+    found = []
+    for issue in issues:
+        labels = {label["name"] for label in issue.get("labels", [])}
+        if not issue.get("pull_request") and "no-repro" not in labels and not any(map(VERSION_LABEL.fullmatch, labels)):
+            found.append(issue)
+    return found
+
+
+def handles(pull, number):
+    """True when the PR says it handles the issue, not only mentions it."""
+    text = f"{pull.get('title') or ''}\n{pull.get('body') or ''}"
+    return bool(re.search(rf"\b(?:refs?|fix(?:es|ed)?|close[sd]?|resolve[sd]?)\b[^.\n]*?(?<![\w/])#{number}\b", text, re.I))
+
+
 def ordered(issues):
     """P1, P2, P3, no priority; the oldest first at the same priority."""
     return sorted(
@@ -108,15 +157,17 @@ def was_tried(bodies):
     return len(ours) > len(technical) or len(technical) >= MAX_TECHNICAL
 
 
-def choose(issues, version, tried, module_exists, limit=1, failed=()):
+def choose(issues, version, tried, module_exists, limit=1, failed=(), fixes=lambda issue: ([], [])):
     """The first `limit` candidates in order, with the reasons the others were left out.
 
     tried(issue) -> True when Hefaistos already tried it (was_tried);
     module_exists(module) -> True when the module is on the version branch.
     failed: numbers of the issues that failed technically tonight.
-    Both functions are called only on issues that passed the cheap checks, in order, until `limit`.
+    fixes(issue) -> the numbers of the open and of the merged PRs that say they handle it: with an
+    open one the issue is left out, with a merged one it goes after all the others.
+    The functions are called only on issues that passed the cheap checks, in order, until `limit`.
     """
-    chosen, skipped = [], []
+    chosen, skipped, last = [], [], []
     for issue in ordered(issues):
         reason = refusal(issue, version)
         if not reason and issue["number"] in failed:
@@ -125,13 +176,22 @@ def choose(issues, version, tried, module_exists, limit=1, failed=()):
             reason = "already tried by Hefaistos"
         if not reason and not module_exists(module_of(issue["title"])):
             reason = f"no module {module_of(issue['title'])} on {version}"
+        merged = []
+        if not reason:
+            opened, merged = fixes(issue)
+            if opened:
+                reason = "handled by the open PR " + ", ".join(f"#{n}" for n in opened)
         if reason:
             skipped.append((issue, reason))
+            continue
+        if merged:
+            last.append((issue, "maybe fixed by the merged PR " + ", ".join(f"#{n}" for n in merged) + ", goes last"))
             continue
         chosen.append(issue)
         if len(chosen) >= limit:
             break
-    return chosen, skipped
+    room = limit - len(chosen)
+    return chosen + [issue for issue, _ in last[:room]], skipped + last[room:]
 
 
 def label_of(issue):
@@ -242,6 +302,29 @@ class GitHub:
         query = urllib.parse.urlencode({"state": "open", "labels": f"bug,{version}"})
         return list(self.pages(f"repos/{self.repo}/issues?{query}"))
 
+    def bugs(self):
+        return list(self.pages(f"repos/{self.repo}/issues?state=open&labels=bug"))
+
+    def add_labels(self, number, labels, token):
+        self.request(f"repos/{self.repo}/issues/{number}/labels", data={"labels": labels}, token=token)
+
+    def fixes(self, issue, version):
+        """The open and the merged PRs to the version branch that say they handle the issue."""
+        pulls = {}
+        for event in self.pages(f"repos/{self.repo}/issues/{issue['number']}/timeline"):
+            source = (event.get("source") or {}).get("issue") or {}
+            if event.get("event") == "cross-referenced" and source.get("pull_request") \
+                    and (source.get("repository") or {}).get("full_name") == self.repo and handles(source, issue["number"]):
+                pulls[source["number"]] = source
+        opened, merged = [], []
+        for number, source in sorted(pulls.items()):
+            is_merged = bool(source["pull_request"].get("merged_at"))
+            if source["state"] != "open" and not is_merged:
+                continue
+            if self.request(f"repos/{self.repo}/pulls/{number}")["base"]["ref"] == version:
+                (merged if is_merged else opened).append(number)
+        return opened, merged
+
     def tried(self, issue):
         if not issue.get("comments"):
             return False
@@ -310,6 +393,26 @@ def write(name, text):
             handle.write(text)
 
 
+def label_versions(github, token=None):
+    """Label the bugs that state their version; the summary lines. Without a token only say it."""
+    done, unclear = [], []
+    for issue in without_version(github.bugs()):
+        versions = stated_versions(issue)
+        if not versions:
+            unclear.append(issue["number"])
+            continue
+        if token:
+            github.add_labels(issue["number"], versions, token)
+        done.append(f"- #{issue['number']}: {', '.join(versions)}")
+    lines = []
+    if done:
+        lines += ["Etichete de versiune " + ("puse:" if token else "de pus:")] + done + [""]
+    if unclear:
+        lines += [f"Fără versiune clară, nu intră în coadă ({len(unclear)}), de etichetat de un om: "
+                  + ", ".join(f"#{n}" for n in sorted(unclear)), ""]
+    return lines
+
+
 def line(issue):
     return f"#{issue['number']} {label_of(issue)}, deschis pe {issue['created_at'][:10]}: {issue['title']}"
 
@@ -337,7 +440,9 @@ def main(argv=None):
 
     if args.dry_run:
         wanted = args.nights * args.per_night
-        chosen, skipped = choose(github.issues(version), version, github.tried, module_exists, limit=wanted)
+        summary += label_versions(github)
+        chosen, skipped = choose(github.issues(version), version, github.tried, module_exists, limit=wanted,
+                                 fixes=lambda i: github.fixes(i, version))
         summary.append(f"Simulare pe `{repo}` ({version}), fără să pornească nimic: {args.per_night} pe noapte.")
         for night in range(args.nights):
             summary += ["", f"**Noaptea {night + 1}**"]
@@ -354,6 +459,7 @@ def main(argv=None):
     if opened is None:
         summary.append(f"În afara ferestrei de noapte ({window}, ora României). Nu pornesc nimic.")
         return finish(summary, number="")
+    summary += label_versions(github, os.environ["DISPATCH_TOKEN"])
     last_start = window_end(opened, window) - datetime.timedelta(minutes=int(os.environ.get("RUN_MINUTES", "90")))
     if now > last_start:
         summary.append(
@@ -400,7 +506,8 @@ def main(argv=None):
         return finish(summary, number="")
 
     chosen, skipped = choose(
-        github.issues(version), version, github.tried, module_exists, limit=1, failed=failed_issues(comments, opened)
+        github.issues(version), version, github.tried, module_exists, limit=1, failed=failed_issues(comments, opened),
+        fixes=lambda i: github.fixes(i, version),
     )
     if not chosen:
         summary.append("Coada e goală: niciun issue de încercat.")
