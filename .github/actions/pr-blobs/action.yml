@@ -1,0 +1,56 @@
+name: The file contents of the PR range
+description: >-
+  Bring the blobs of the PR range into a workspace that may hold a partial clone. The runners
+  reuse the workspace of a repository: Argus and Mentor's review leave there a clone made with
+  filter: blob:none, and a later checkout with fetch-depth: 0 does not fill it. Without the
+  token in .git/config git cannot fetch a missing blob by itself ("could not read Username",
+  "could not fetch ... from promisor remote"). On a full clone it does nothing.
+inputs:
+  base:
+    description: The head of the base branch.
+    required: true
+  head:
+    description: The last commit the job reads.
+    required: true
+  token:
+    description: Token with contents read on the repository; only in this step's environment.
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        BASE: ${{ inputs.base }}
+        HEAD: ${{ inputs.head }}
+        TOKEN: ${{ inputs.token }}
+      run: |
+        # In a container job the workspace belongs to another user; only for this step.
+        # safe.directory counts only from the global configuration, not from GIT_CONFIG_COUNT.
+        GIT_CONFIG_GLOBAL="$(mktemp)" && export GIT_CONFIG_GLOBAL
+        git config --global --add safe.directory "$PWD"
+        if ! git config --local --get-regexp '^remote\..*\.(promisor|partialclonefilter)$' > /dev/null; then
+          echo "A full clone, nothing to fetch."
+          exit 0
+        fi
+        base=$(git merge-base "$BASE" "$HEAD")
+        auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+        echo "::add-mask::$auth"
+        export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+        dirs="$(mktemp)" blobs="$(mktemp)"
+        git diff --no-renames --name-only "$base" "$HEAD" | sed -n 's|/.*||p' | sort -u > "$dirs"
+        # Only the missing ones: at the base in the folders of the PR, and in its commits.
+        { [ ! -s "$dirs" ] || xargs git ls-tree -r "$base" -- < "$dirs" | awk '$2 == "blob" { print $3 }' \
+            | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check 2> /dev/null | sed -n 's/ missing$//p'
+          git rev-list --objects --missing=print "$base..$HEAD" | sed -n 's/^?//p'; } | sort -u > "$blobs"
+        echo "$(wc -l < "$blobs") blobs of the PR range missing"
+        [ -s "$blobs" ] || exit 0
+        # Without negotiation, as git's own lazy fetch: see the same step in mentor.yml.
+        if ! git -c fetch.negotiationAlgorithm=noop fetch --no-tags --no-write-fetch-head \
+            --recurse-submodules=no --filter=blob:none --stdin origin < "$blobs"; then
+          echo "::warning::The batch fetch of the blobs failed; fetching the missing ones one by one."
+          if git cat-file --batch-check < "$blobs" | grep ' missing$'; then
+            echo "::error::Blobs of the PR range that the server did not send."
+            exit 1
+          fi
+        fi

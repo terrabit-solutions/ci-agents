@@ -102,6 +102,13 @@ jobs:
           fetch-depth: 0
           # Claude may read the workspace: keep the token out of .git/config.
           persist-credentials: false
+      # The runner's workspace may hold the partial clone of Argus or of Mentor's review.
+      - name: The file contents of the PR range
+        uses: terrabit-solutions/ci-agents/.github/actions/pr-blobs@main
+        with:
+          base: ${{ github.event.pull_request.base.sha }}
+          head: HEAD
+          token: ${{ github.token }}
       - name: The head this sheet is written for
         id: head
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -362,6 +369,13 @@ jobs:
           ref: ${{ github.head_ref }}
           fetch-depth: 0
           persist-credentials: false
+      # The runner's workspace may hold the partial clone of Argus or of Mentor's review.
+      - name: The file contents of the PR range
+        uses: terrabit-solutions/ci-agents/.github/actions/pr-blobs@main
+        with:
+          base: ${{ github.event.pull_request.base.sha }}
+          head: HEAD
+          token: ${{ github.token }}
       - name: The head this sheet is checked on
         id: head
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -1208,6 +1222,13 @@ jobs:
           ref: ${{ needs.sheet.outputs.head || github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
+      # The runner's workspace may hold the partial clone of Argus or of Mentor's review.
+      - name: The file contents of the PR range
+        uses: terrabit-solutions/ci-agents/.github/actions/pr-blobs@main
+        with:
+          base: ${{ github.event.pull_request.base.sha }}
+          head: HEAD
+          token: ${{ github.token }}
       - name: Checkout the Mentor scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
