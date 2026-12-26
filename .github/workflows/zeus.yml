@@ -501,7 +501,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      issues: read
+      issues: write # the version labels
       pull-requests: read
       actions: write
     steps:
