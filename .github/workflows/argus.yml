@@ -999,6 +999,8 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           rm -rf .argus
@@ -1012,7 +1014,7 @@ jobs:
           git ls-tree -r --name-only HEAD | grep -iE '\.(png|jpe?g|gif|pdf)$' > .argus/images.txt || true
           # The PR's text and diff are read here, with the app token, so that Codex needs none.
           gh pr view "$PR_NUMBER" --repo "$REPO" --json title,body > .argus/pr.json
-          gh pr diff "$PR_NUMBER" --repo "$REPO" > .argus/pr.diff
+          .argus/pr_diff.sh .argus/pr.diff
           echo "$(wc -l < .argus/pr.diff) diff lines."
       - name: Codex review (read-only)
         id: codex

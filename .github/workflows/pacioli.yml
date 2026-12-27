@@ -76,6 +76,7 @@ jobs:
     env:
       PR_NUMBER: ${{ github.event.pull_request.number }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
       REPO: ${{ github.repository }}
     steps:
       # Pacioli reads the code at the commit it names in its comment, not the merge ref.
@@ -232,7 +233,9 @@ jobs:
           path: .ci-agents
           fetch-depth: 1
           persist-credentials: false
-          sparse-checkout: pacioli
+          sparse-checkout: |
+            pacioli
+            argus
       # The references of Pacioli do not depend on the Odoo version: one branch, main.
       - name: Checkout the RO accounting reference
         if: steps.seen.outputs.done != 'true'
@@ -256,7 +259,7 @@ jobs:
           rm -f "$RUNNER_TEMP/pacioli-verdict"
           rm -rf .pacioli
           mkdir .pacioli
-          cp .ci-agents/pacioli/release.sh .ci-agents/pacioli/ask.sh "$RUNNER_TEMP/"
+          cp .ci-agents/pacioli/release.sh .ci-agents/pacioli/ask.sh .ci-agents/argus/pr_diff.sh "$RUNNER_TEMP/"
           bash .ci-agents/pacioli/consultant_answers.sh "$CONSULTANT" > .pacioli/consultant.md
           echo "The consultant's answers: $(wc -l < .pacioli/consultant.md) lines."
           cp .ci-agents/pacioli/comment.sh .pacioli/
@@ -265,12 +268,7 @@ jobs:
           cp .pacioli-rules/plugins/terrabit-odoo/agents/pacioli.md .pacioli/pacioli.md
           cp -r .pacioli-ref/skills/contabilitate-ro .pacioli/contabilitate-ro
           rm -rf .ci-agents .pacioli-rules .pacioli-ref
-          # gh pr diff refuses very large PRs: then the per-file patches of the API.
-          if ! gh pr diff "$PR_NUMBER" -R "$REPO" > .pacioli/pr.diff; then
-            gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" \
-              --jq '.[] | "diff --git a/\(.filename) b/\(.filename)\n\(.patch // "(patch too large: read the file)")"' \
-              > .pacioli/pr.diff
-          fi
+          bash "$RUNNER_TEMP/pr_diff.sh" .pacioli/pr.diff
           echo "PR diff: $(wc -l < .pacioli/pr.diff) lines."
       # The action's own Bun setup needs `unzip`, which the runner lacks: install the npm
       # archive with tar instead, downloaded once per runner (the tool cache persists).
