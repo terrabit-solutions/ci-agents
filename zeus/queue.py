@@ -26,6 +26,10 @@ title, or in the description a "Module: ... (19.0 and 20.0)" line, "present on 1
 issue stays as it is and is listed in the summary, for a person. An issue that has a version
 label is never touched.
 
+Several versions (VERSIONS). The queue of the first version goes first; the next version's turn
+comes when the first has no candidate. An issue with the labels of two of them belongs to the
+first, as gate.py decides too. The limits (OPEN_LIMIT included) count all the versions together.
+
 Known fixes. An issue that an open PR to the version branch says it handles ("Refs #N", "Fixes
 #N") is left out while the PR is open. When such a PR is merged and the issue still open, the
 issue goes to the end of the queue: the PR may cover only a part of it (one PR "Refs" two bugs
@@ -45,7 +49,9 @@ An issue whose reproduction failed technically tonight is left for another night
 
 Environment: GITHUB_TOKEN (issues, pull requests, contents, actions read on REPO), REPO (owner/name),
 DISPATCH_TOKEN (actions and issues write; only without --dry-run; the caller's GITHUB_TOKEN may
-dispatch a workflow of its own repository), VERSION (default 19.0), WORKFLOW (default
+dispatch a workflow of its own repository), VERSIONS (comma separated, in order; default VERSION,
+default 19.0), REF (the branch the workflow is dispatched on, default the first version: only the
+default branch has it), WORKFLOW (default
 hefaistos.yml), DAILY_LIMIT (default 30), WINDOW (default 20-05), RUN_MINUTES (default 90), NIGHT_LIMIT
 (default 45), OPEN_LIMIT (default 25),
 DISPATCHERS (default github-actions[bot],hefaistos-terrabit[bot]), NOW (ISO time, tests),
@@ -66,6 +72,10 @@ from zoneinfo import ZoneInfo
 RO = ZoneInfo("Europe/Bucharest")
 MARKER = "<!-- hefaistos -->"
 TECHNICAL = "<!-- hefaistos-technical -->"  # publish.py: the job failed, no verdict
+# gate.py: the run was refused (title, version label, daily limit), nothing was tried. The texts
+# are those of the refusals written before the marker existed.
+NOTICE = "<!-- hefaistos-notice -->"
+OLD_NOTICE = re.compile(r"Hefaistos (?:did not start:|needs a version label|reached today's limit)")
 MAX_TECHNICAL = 2
 MAX_FAILURES = 2  # in a row, tonight: Zeus stops until the next night
 # "[module] text", "[19.0] module: text", "module: text" (as gate.py).
@@ -98,8 +108,10 @@ def priority(labels):
     return next((i for i, p in enumerate(PRIORITIES) if p in labels), len(PRIORITIES))
 
 
-def refusal(issue, version):
-    """Why the issue is not a candidate (comments and module not looked at), or None."""
+def refusal(issue, version, earlier=()):
+    """Why the issue is not a candidate (comments and module not looked at), or None.
+
+    earlier: the versions whose queue goes before this one; their issues are not ours."""
     labels = {label["name"] for label in issue.get("labels", [])}
     if issue.get("pull_request"):
         return "a pull request"
@@ -109,6 +121,9 @@ def refusal(issue, version):
         return "no bug label"
     if version not in labels:
         return f"no {version} label"
+    first = next((v for v in earlier if v in labels), None)
+    if first:
+        return f"in the queue of {first}"
     if "no-repro" in labels:
         return "no-repro"
     if not module_of(issue.get("title")):
@@ -152,12 +167,13 @@ def ordered(issues):
 
 def was_tried(bodies):
     """True when Hefaistos's comments hold a verdict, or MAX_TECHNICAL technical failures."""
-    ours = [body for body in bodies if MARKER in body]
+    ours = [body for body in bodies if MARKER in body and NOTICE not in body and not OLD_NOTICE.search(body)]
     technical = [body for body in ours if TECHNICAL in body]
     return len(ours) > len(technical) or len(technical) >= MAX_TECHNICAL
 
 
-def choose(issues, version, tried, module_exists, limit=1, failed=(), fixes=lambda issue: ([], [])):
+def choose(issues, version, tried, module_exists, limit=1, failed=(), fixes=lambda issue: ([], []),
+           earlier=()):
     """The first `limit` candidates in order, with the reasons the others were left out.
 
     tried(issue) -> True when Hefaistos already tried it (was_tried);
@@ -169,7 +185,7 @@ def choose(issues, version, tried, module_exists, limit=1, failed=(), fixes=lamb
     """
     chosen, skipped, last = [], [], []
     for issue in ordered(issues):
-        reason = refusal(issue, version)
+        reason = refusal(issue, version, earlier)
         if not reason and issue["number"] in failed:
             reason = "failed technically tonight, left for another night"
         if not reason and tried(issue):
@@ -425,29 +441,42 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     repo = os.environ["REPO"]
-    version = os.environ.get("VERSION", "19.0")
+    versions = [v.strip() for v in (os.environ.get("VERSIONS") or os.environ.get("VERSION", "19.0")).split(",") if v.strip()]
     workflow = os.environ.get("WORKFLOW", "hefaistos.yml")
     limit = int(os.environ.get("DAILY_LIMIT", "30"))
     github = GitHub(repo, os.environ["GITHUB_TOKEN"])
     modules = {}
 
-    def module_exists(module):
-        if module not in modules:
-            modules[module] = github.module_exists(module, version)
-        return modules[module]
+    def module_exists(module, version):
+        if (module, version) not in modules:
+            modules[module, version] = github.module_exists(module, version)
+        return modules[module, version]
+
+    def pick(limit, failed=()):
+        """choose() over the versions in order: [(issue, version)], and what was left out."""
+        chosen, skipped = [], []
+        for n, version in enumerate(versions):
+            if len(chosen) >= limit:
+                break
+            found, out = choose(
+                github.issues(version), version, github.tried, lambda m: module_exists(m, version),
+                limit=limit - len(chosen), failed=failed, fixes=lambda i: github.fixes(i, version), earlier=versions[:n],
+            )
+            chosen += [(issue, version) for issue in found]
+            skipped += out
+        return chosen, skipped
 
     summary = ["## Zeus: coada lui Hefaistos", ""]
 
     if args.dry_run:
         wanted = args.nights * args.per_night
         summary += label_versions(github)
-        chosen, skipped = choose(github.issues(version), version, github.tried, module_exists, limit=wanted,
-                                 fixes=lambda i: github.fixes(i, version))
-        summary.append(f"Simulare pe `{repo}` ({version}), fără să pornească nimic: {args.per_night} pe noapte.")
+        chosen, skipped = pick(wanted)
+        summary.append(f"Simulare pe `{repo}` ({', '.join(versions)}), fără să pornească nimic: {args.per_night} pe noapte.")
         for night in range(args.nights):
             summary += ["", f"**Noaptea {night + 1}**"]
             part = chosen[night * args.per_night:(night + 1) * args.per_night]
-            summary += [f"- {line(i)}" for i in part] or ["- nimic: coada e goală"]
+            summary += [f"- {version}: {line(i)}" for i, version in part] or ["- nimic: coada e goală"]
         if skipped:
             summary += ["", "Lăsate deoparte:"] + [f"- #{i['number']}: {reason}" for i, reason in skipped]
         print("\n".join(summary))
@@ -496,7 +525,7 @@ def main(argv=None):
         )
         return finish(summary, number="")
     open_limit = int(os.environ.get("OPEN_LIMIT", "25"))
-    waiting = github.open_reproductions(version)
+    waiting = [p for version in versions for p in github.open_reproductions(version)]
     if len(waiting) >= open_limit:
         summary.append(
             f"{len(waiting)} PR-uri de reproducere așteaptă deschise (limita e {open_limit}): "
@@ -505,15 +534,12 @@ def main(argv=None):
         )
         return finish(summary, number="")
 
-    chosen, skipped = choose(
-        github.issues(version), version, github.tried, module_exists, limit=1, failed=failed_issues(comments, opened),
-        fixes=lambda i: github.fixes(i, version),
-    )
+    chosen, skipped = pick(1, failed_issues(comments, opened))
     if not chosen:
         summary.append("Coada e goală: niciun issue de încercat.")
         return finish(summary, number="", skipped=skipped)
-    issue = chosen[0]
-    github.dispatch(workflow, os.environ.get("REF", version), issue["number"], os.environ["DISPATCH_TOKEN"])
+    issue, version = chosen[0]
+    github.dispatch(workflow, os.environ.get("REF") or versions[0], issue["number"], os.environ["DISPATCH_TOKEN"])
     wait_listed(github, workflow, int(os.environ.get("DISPATCH_WAIT", "60")))
     summary += [
         f"Hefaistos stă degeaba ({done} din {limit} reproduceri automate azi, {len(tonight) + 1} din cel mult {night_limit} în noaptea asta, {len(waiting)} PR-uri de reproducere deschise). Pornesc:",

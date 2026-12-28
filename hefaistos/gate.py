@@ -8,7 +8,7 @@ Reads the event from GITHUB_EVENT_PATH and writes to GITHUB_OUTPUT:
     notice=<file with a comment to post on the issue, when the run is refused>
 
 A run starts on:
-  - opened: an issue that already has "bug" and a version label (18.0, 19.0), opened by a
+  - opened: an issue that already has "bug" and a version label (one of VERSIONS), opened by a
     member of the organization or by one of TRUSTED_BOTS (Tibi), at most DAILY_LIMIT a day;
   - labeled "repro": by someone with write access to the repository (a person's decision,
     so it bypasses the daily limit). Ignored right after the issue was opened with the
@@ -49,6 +49,7 @@ AUTHOR = "hefaistos-terrabit[bot]"
 REPO = os.environ["GITHUB_REPOSITORY"]
 TOKEN = os.environ["GITHUB_TOKEN"]
 MARKER = "<!-- hefaistos -->"
+NOTICE = "<!-- hefaistos-notice -->"  # a refusal, not a try (zeus/queue.py)
 
 
 def api(path, allow_404=False):
@@ -80,7 +81,7 @@ def stop(reason, notice=None):
     if notice:
         fd, path = tempfile.mkstemp(prefix="hefaistos-notice-", suffix=".md", dir=os.environ.get("RUNNER_TEMP"))
         with os.fdopen(fd, "w") as handle:
-            handle.write(f"{MARKER}\n{notice}\n")
+            handle.write(f"{MARKER}\n{NOTICE}\n{notice}\n")
         values["notice"] = path
     output(**values)
     sys.exit(0)
@@ -152,7 +153,7 @@ def repair(event, wanted=None):
     if by_zeus and "needs-pacioli" in {label["name"] for label in pr.get("labels", [])}:
         stop("needs-pacioli: only a person starts this repair")
     version, number = match.group(1), int(match.group(2))
-    if version not in [v.strip() for v in os.environ.get("VERSIONS", "19.0,18.0").split(",")]:
+    if version not in [v.strip() for v in os.environ.get("VERSIONS", "19.0,20.0,18.0").split(",")]:
         stop(f"{version} is not a supported version")
     issue = api(f"repos/{REPO}/issues/{number}")
     if issue["state"] != "open":
@@ -229,7 +230,7 @@ def main():
     # Known before any refusal: the notice is posted on this issue.
     output(number=number)
     labels = {label["name"] for label in issue.get("labels", [])}
-    versions = [v.strip() for v in os.environ.get("VERSIONS", "19.0,18.0").split(",") if v.strip()]
+    versions = [v.strip() for v in os.environ.get("VERSIONS", "19.0,20.0,18.0").split(",") if v.strip()]
     trusted_bots = {b.strip() for b in os.environ.get("TRUSTED_BOTS", "").split(",") if b.strip()}
 
     if issue.get("pull_request"):
