@@ -201,6 +201,17 @@ class TestTried(unittest.TestCase):
     def test_two_technical_failures_stop(self):
         self.assertTrue(queue.was_tried([self.FAILURE, self.FAILURE]))
 
+    def test_a_refusal_is_not_a_try(self):
+        for notice in (queue.NOTICE + "\nany text", "Hefaistos did not start: the title must begin with `[module]`",
+                       "Hefaistos needs a version label (19.0, 18.0)", "Hefaistos reached today's limit of 10"):
+            self.assertFalse(queue.was_tried([queue.MARKER + "\n" + notice]))
+            self.assertTrue(queue.was_tried([queue.MARKER + "\n" + notice, self.VERDICT]))
+
+    def test_the_marker_is_the_one_of_the_gate(self):
+        gate = (ROOT / "hefaistos" / "gate.py").read_text()
+        self.assertIn(f'NOTICE = "{queue.NOTICE}"', gate)
+        self.assertIn("{MARKER}\\n{NOTICE}\\n", gate)
+
 
 class TestWindow(unittest.TestCase):
     def at(self, text):
@@ -225,6 +236,7 @@ class FakeGitHub:
     def __init__(self, issues=(), active=(), today=0, tried=(), runs=(), comments=(), waiting=0):
         self._comments = list(comments)
         self._waiting = [{"number": 100 + n} for n in range(waiting)]
+        self._waiting_next = []
         self._runs = list(runs)
         self._issues = list(issues)
         self._active = list(active)
@@ -233,7 +245,7 @@ class FakeGitHub:
         self.dispatched = []
 
     def issues(self, version):
-        return self._issues
+        return [i for i in self._issues if version in {label["name"] for label in i["labels"]}]
 
     def tried(self, i):
         return i["number"] in self._tried
@@ -254,7 +266,7 @@ class FakeGitHub:
         return self._comments
 
     def open_reproductions(self, version):
-        return self._waiting
+        return self._waiting if version == "19.0" else self._waiting_next
 
     def dispatch(self, workflow, ref, number, token):
         self.dispatched.append((workflow, ref, number, token))
@@ -285,6 +297,36 @@ class TestRun(unittest.TestCase):
         self.assertIn("issue=8", output)
         self.assertIn("#8 P1", summary)
         self.assertIn("3 din 30", summary)
+
+    NEXT = {"VERSIONS": "19.0,20.0"}
+
+    def test_the_next_version_when_the_first_has_none(self):
+        issues = [issue(7, "[a] x", ("bug", "19.0", "P3")), issue(8, "[a] y", ("bug", "20.0", "P1"))]
+        with mock.patch.dict(os.environ, self.NEXT):
+            fake = FakeGitHub(issues)
+            self.run_queue(fake)
+            self.assertEqual(fake.dispatched[0][2], 7)
+            fake = FakeGitHub(issues, tried={7})
+            summary, _ = self.run_queue(fake)
+        # 20.0 has no hefaistos.yml: the workflow is always dispatched on the first version
+        self.assertEqual(fake.dispatched, [("hefaistos.yml", "19.0", 8, "write")])
+        self.assertIn("există pe 20.0", summary)
+
+    def test_both_labels_belong_to_the_first(self):
+        fake = FakeGitHub([issue(7, "[a] x", ("bug", "19.0", "20.0"))])
+        fake.module_exists = lambda module, version: version == "20.0"
+        with mock.patch.dict(os.environ, self.NEXT):
+            summary, _ = self.run_queue(fake)
+        self.assertEqual(fake.dispatched, [])
+        self.assertIn("in the queue of 19.0", summary)
+
+    def test_open_limit_counts_all_versions(self):
+        fake = FakeGitHub([issue(7, "[a] x")], waiting=20)
+        fake._waiting_next = [{"number": 200 + n} for n in range(5)]
+        with mock.patch.dict(os.environ, self.NEXT):
+            summary, _ = self.run_queue(fake)
+        self.assertEqual(fake.dispatched, [])
+        self.assertIn("25 PR-uri", summary)
 
     def test_busy_does_nothing(self):
         fake = FakeGitHub([issue(7, "[a] x")], active=[{"id": 1, "html_url": "u"}])

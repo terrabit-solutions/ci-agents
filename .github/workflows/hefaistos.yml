@@ -57,7 +57,7 @@ on:
       versions:
         description: Version labels Hefaistos reproduces on, in order of preference when an issue has several.
         type: string
-        default: "19.0,18.0"
+        default: "19.0,20.0,18.0"
       trusted-bots:
         description: Bots whose new issues start a reproduction like a member's (comma separated logins). Hefaistos's app opens the cases Zeus split from an issue and a person accepted.
         type: string

@@ -48,9 +48,13 @@ on:
         type: string
         default: main
       version:
-        description: Version label of the issues, and the branch the Hefaistos workflow is dispatched on.
+        description: The version of the repairs and of the sheets.
         type: string
         default: "19.0"
+      queue-versions:
+        description: Version labels of Hefaistos's queue, in order (the next one when the first is empty). The first is the branch his workflow is dispatched on. The repairs and the sheets keep to `version`.
+        type: string
+        default: "19.0,20.0"
       workflow:
         description: File name of the suite's Hefaistos caller.
         type: string
@@ -519,7 +523,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           DISPATCH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          VERSION: ${{ inputs.version }}
+          VERSIONS: ${{ inputs.queue-versions }}
           WORKFLOW: ${{ inputs.workflow }}
           DAILY_LIMIT: ${{ inputs.daily-limit }}
           WINDOW: ${{ inputs.window }}
