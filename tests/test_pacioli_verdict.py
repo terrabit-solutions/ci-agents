@@ -5,6 +5,7 @@ Run from the repository root: python3 -m unittest discover -s tests
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -68,6 +69,14 @@ class Scripts(unittest.TestCase):
     def test_comment_posts_once(self):
         self.run_script("comment.sh", HEAD + "Verdict: De corectat")
         self.assertEqual(self.run_script("comment.sh", HEAD + "Verdict: OK").returncode, 2)
+
+    def test_workflow_allows_only_the_script_by_both_paths(self):
+        text = (ROOT / ".github/workflows/pacioli.yml").read_text()
+        allowed = next(line for line in text.splitlines() if "--allowedTools" in line)
+        self.assertEqual(
+            re.findall(r"Bash\((.*?)\)", allowed),
+            [".pacioli/comment.sh:*", "${{ github.workspace }}/.pacioli/comment.sh:*"],
+        )
 
     def test_release_on_a_passing_verdict(self):
         for verdict in ("OK", "Fără obiect"):

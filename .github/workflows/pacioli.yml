@@ -346,12 +346,19 @@ jobs:
 
             Fă verificarea Pacioli a acestui PR după regulile din .pacioli/PACIOLI.md.
             Citește întâi fișierul acela și respectă-l întocmai.
+
+            Singura comandă Bash permisă este `.pacioli/comment.sh "<comentariu>"`: o singură
+            comandă pe apel, cu calea relativă (nu `/home/...`), fără `cd`, `;`, `&&`, `|`, `>`
+            sau `$(...)`. Verificarea se încheie întotdeauna cu ea: un verdict scris doar în
+            răspunsul tău nu ajunge în PR.
           # The runner is persistent: file tools are limited to the job workspace, and the
           # runner's home dotfiles, its credentials and system paths are denied outright.
+          # comment.sh is allowed by its absolute path too: on l10n_ro_ent#2148 (29.12) Claude
+          # called it that way, was refused, and the finished verdict was lost.
           claude_args: |
             --model ${{ inputs.model }}
             --max-turns 60
-            --allowedTools "Read(./**),Grep(./**),Glob(./**),Bash(.pacioli/comment.sh:*)"
+            --allowedTools "Read(./**),Grep(./**),Glob(./**),Bash(.pacioli/comment.sh:*),Bash(${{ github.workspace }}/.pacioli/comment.sh:*)"
             --disallowedTools "Read(~/.*),Read(~/.*/**),Read(~/runner-*/.*),Read(//etc/**),Read(//proc/**),Read(//root/**)"
       - name: Check the verdict was posted
         if: steps.seen.outputs.done != 'true'
