@@ -31,6 +31,9 @@ those of the next one; plan writes the version of what it chose, and the other c
 as VERSION. OPEN_LIMIT counts the PRs of one version: a pile on 20.0 does not stop the repairs of
 19.0. The repair is dispatched on REF, the branch that has the workflow, whatever the PR's version.
 
+On a PR of a later version Zeus also reads the suite on the previous one (PREVIOUS, for context) and
+says how the bug stands there (PREVIOUSLY). It is written on the PR; a judgement without it stands.
+
 Environment: as queue.py, with REPAIR_MINUTES (default 180), PROPOSE_FIRST (default 0), PR (a
 trial by hand: judge this PR now, start nothing), ISSUE (the same, for what is left of an issue),
 PLANNED (the number plan chose), CASES_TOKEN (split: issues write on the suites),
@@ -80,6 +83,11 @@ HEADINGS = {
     "wait": "not now",
     "elsewhere": "not to be repaired here",
     "ready": "the fix is ready for a person to read",
+}
+PREVIOUSLY = {  # the bug on the previous version: the heading of what he found
+    "fixed": "already fixed there, this is a port",
+    "present": "the bug is there too and this PR does not fix it there",
+    "absent": "the bug is not there",
 }
 CUT = 6000
 
@@ -517,6 +525,7 @@ def context(github, number, folder):
     data = {
         "repository": github.repo,
         "version": version,
+        "previous_version": os.environ.get("PREVIOUS") or None,
         "module": module,
         "phase": phase,
         "allowed_decisions": list(ALLOWED[phase]),
@@ -552,7 +561,7 @@ def context(github, number, folder):
         json.dump(data, handle, ensure_ascii=False, indent=2)
     # What he judged: apply posts nothing when the PR changed meanwhile.
     with open(os.path.join(folder, "judged.json"), "w") as handle:
-        json.dump({"pr": number, "fp": state["fp"], "phase": phase}, handle)
+        json.dump({"pr": number, "fp": state["fp"], "phase": phase, "previous": data["previous_version"]}, handle)
 
 
 def leftover_context(github, number, folder):
@@ -642,13 +651,24 @@ def read_decision(folder, phase):
     return data
 
 
-def body_of(data, fp, footer):
+def previously(data, version):
+    """How the bug stands on the previous version, as a section; "" when there is none to compare."""
+    if not version:
+        return ""
+    found = data.get("previous") if isinstance(data.get("previous"), dict) else {}
+    heading, why = PREVIOUSLY.get(str(found.get("state"))), str(found.get("reason") or "").strip()
+    if not heading or not why:
+        return f"## On {version}\nZeus did not say whether the bug is there too: to be checked by a person."
+    return f"## On {version}\n**{heading[0].upper() + heading[1:]}.** {clean(why)}"
+
+
+def body_of(data, fp, footer, previous=None):
     head = json.dumps({"decision": data["decision"], "fp": fp})
     parts = [f"{MARKER}\n<!-- zeus-decision {head} -->\n**Zeus: {HEADINGS[data['decision']]}.** {clean(data['reason'])}"]
     parts += [f"## {name}\n{clean(data[key])}" for name, key in (
         ("For Hefaistos", "guidance"), ("To decide", "question"), ("Where", "where"), ("What to check", "check"),
     ) if str(data.get(key) or "").strip()]
-    return "\n\n".join(parts + [footer])
+    return "\n\n".join(parts + [p for p in [previously(data, previous)] if p] + [footer])
 
 
 def apply(github, number, folder, now):
@@ -684,7 +704,7 @@ def apply(github, number, folder, now):
     else:
         footer += "The merge is a person's.*"
     token = os.environ["DISPATCH_TOKEN"]
-    github.comment(number, body_of(data, state["fp"], footer), token)
+    github.comment(number, body_of(data, state["fp"], footer, judged.get("previous")), token)
     lines = [f"#{number}: **{data['decision']}**. {clean(data['reason'])}"]
     if start:
         begin(github, night, number, token)
