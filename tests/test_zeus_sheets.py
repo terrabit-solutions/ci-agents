@@ -54,13 +54,17 @@ def labelled(number, created="2026-12-24T20:00:00Z", actor="hefaistos-terrabit[b
 
 
 class FakeGitHub:
-    def __init__(self, pulls=(), run=None, jobs=FINDINGS, events=(), tonight=(), active=()):
+    def __init__(self, pulls=(), run=None, jobs=FINDINGS, events=(), tonight=(), active=(), conflicts=()):
         self._pulls, self._run, self._jobs = list(pulls), run or review(), jobs
         self._events, self._tonight, self._active = list(events), list(tonight), list(active)
         self.labels = []
+        self._conflicts = dict(conflicts)  # number -> what GitHub says of "mergeable"
 
     def pulls(self, version):
         return self._pulls
+
+    def mergeable(self, number):
+        return self._conflicts.get(number, True)
 
     def last_review(self, sha):
         return self._run
@@ -125,6 +129,24 @@ class TestChoice(unittest.TestCase):
     def test_one_try_even_when_the_label_was_removed(self):
         self.assertIsNone(self.choose(FakeGitHub([pull(1)], events=[labelled(1, "2026-12-01T20:00:00Z")]))[0])
         self.assertEqual(self.choose(FakeGitHub([pull(1)], events=[labelled(1, name="argus-ok")]))[0], 1)
+
+    def test_conflicts_leave_it_out_and_the_next_one_gets_the_turn(self):
+        for mergeable, words in ((False, "conflicts with 19.0"), (None, "not said yet")):
+            with self.subTest(mergeable=mergeable):
+                github = FakeGitHub([pull(1), pull(2, created="2026-12-22T10:00:00Z")], conflicts={1: mergeable})
+                chosen, skipped = self.choose(github)
+                self.assertEqual(chosen, 2)
+                self.assertIn(words, skipped[1])
+
+    def test_mergeable_is_asked_again_while_github_computes_it(self):
+        github = sheets.GitHub(REPO, "x")
+        for answers, expected in (([None, None, False], False), ([True], True), ([None] * 4, None)):
+            with self.subTest(answers=answers):
+                left = list(answers)
+                github.request = lambda path: {"mergeable": left.pop(0)}
+                with mock.patch.object(sheets.time, "sleep"):
+                    self.assertIs(github.mergeable(1), expected)
+                self.assertEqual(left, [])
 
 
 class TestRun(unittest.TestCase):
