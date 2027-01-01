@@ -269,6 +269,21 @@ class TestApply(unittest.TestCase):
 
     REPAIR = {"decision": "repair", "reason": "clear", "guidance": "see sale.py"}
 
+    def test_the_bug_on_the_previous_version(self):
+        def body(previous, version="19.0"):
+            return repair.body_of({**self.REPAIR, "previous": previous}, "x", "foot", version)
+
+        self.assertIn("## On 19.0\n**Already fixed there, this is a port.** #5", body({"state": "fixed", "reason": "#5"}))
+        self.assertIn("does not fix it there", body({"state": "present", "reason": "sale.py:3"}))
+        # a judgement without it, or with something else, stands and says so
+        for wrong in (None, "fixed", {"state": "fixed"}, {"state": "maybe", "reason": "x"}, {"state": ["fixed"], "reason": "x"}):
+            self.assertIn("did not say", body(wrong), wrong)
+        self.assertNotIn("## On", body({"state": "fixed", "reason": "#5"}, None))
+        text = body({"state": "absent", "reason": "@ana <!-- zeus -->"})
+        self.assertEqual(text.count(repair.MARKER), 1)
+        self.assertNotIn(" @ana", text)
+        self.assertTrue(text.endswith("foot"))
+
     def test_repair_starts(self):
         fake = Fake()
         self.apply(fake, self.REPAIR)
