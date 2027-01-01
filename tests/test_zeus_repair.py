@@ -202,6 +202,63 @@ class TestPlan(unittest.TestCase):
         self.assertEqual(self.plan(Fake(), now=DAY, PR="99")[0], "none")
 
 
+class Versions(Fake):
+    """PRs on two version branches."""
+
+    def open_reproductions(self, version):
+        return [p for p in self.pulls if p["head"]["ref"].startswith(f"{version}-")]
+
+
+def pull_20(number=9, issue=7, **extra):
+    return pull(number, issue, head={"ref": f"20.0-repro-{issue}", "sha": "def"}, base={"ref": "20.0"}, **extra)
+
+
+class TestVersions(unittest.TestCase):
+    BOTH = {"VERSIONS": "19.0,20.0"}
+
+    def plan(self, fake, now=NIGHT, **values):
+        with env(**{**self.BOTH, **values}):
+            action, number, lines = repair.plan(fake, at(now))
+            return action, number, repair.version_of(fake, action, number), "\n".join(lines)
+
+    def decide(self, fake, pr, decision):
+        fp = repair.state_of(fake, pr)["fp"]
+        fake._comments.setdefault(pr["number"], []).append(said(50, repair.ZEUS, fake.decided(decision, fp)))
+
+    def test_the_first_version_goes_first(self):
+        fake = Versions([pull_20(number=3), pull(8)])
+        self.assertEqual(self.plan(fake)[:3], ("judge", 8, "19.0"))
+        self.decide(fake, fake.pulls[1], "ask")
+        self.assertEqual(self.plan(fake)[:3], ("judge", 3, "20.0"))
+
+    def test_only_the_versions_asked_for(self):
+        self.assertEqual(self.plan(Versions([pull_20()]), VERSIONS="19.0")[0], "none")
+        self.assertEqual(self.plan(Versions([pull_20()]), VERSIONS="")[0], "none")  # VERSION alone, as before
+
+    def test_trial_on_the_second_version(self):
+        self.assertEqual(self.plan(Versions([pull_20()]), now=DAY, PR="9")[:3], ("judge", 9, "20.0"))
+        self.assertEqual(self.plan(Versions([pull_20()]), now=DAY, PR="9", VERSIONS="19.0")[0], "none")
+
+    def test_a_pile_on_one_version_does_not_stop_the_other(self):
+        fake = Versions([pull(8)] + [pull_20(number=20 + n, labels=("needs-pacioli",)) for n in range(5)])
+        self.decide(fake, fake.pulls[0], "repair")
+        self.assertEqual(self.plan(fake, OPEN_LIMIT="5")[:3], ("start", 8, "19.0"))
+
+    def test_the_repair_is_dispatched_on_the_branch_of_the_workflow(self):
+        fake = Versions([pull_20()])
+        self.decide(fake, fake.pulls[0], "repair")
+        self.assertEqual(self.plan(fake)[:3], ("start", 9, "20.0"))
+        with env(VERSION="20.0", REF="19.0"):
+            repair.start(fake, 9, at(NIGHT))
+        self.assertEqual(fake.started, [("hefaistos.yml", "19.0", 9)])
+
+    def test_what_is_left_of_a_fix_keeps_its_version(self):
+        fixes = [pull_20(merged_at="x"), pull(8, merged_at="x")]
+        self.assertEqual(repair.left_version(fixes, ["19.0", "20.0"]), "19.0")
+        self.assertEqual(repair.left_version(fixes, ["20.0"]), "20.0")
+        self.assertEqual(repair.left_version(fixes[:1], ["19.0", "20.0"]), "20.0")
+
+
 class TestApply(unittest.TestCase):
     def apply(self, fake, decision, now=NIGHT, fp=None, **values):
         with tempfile.TemporaryDirectory() as tmp, env(**values):

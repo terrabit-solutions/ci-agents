@@ -26,6 +26,11 @@ the comments and reviews of the others on the PR and on the issue, and the relat
 
 He also comes back to the issues of which a merged fix covered only a part: leftover.py.
 
+Several versions (VERSIONS, only for plan): the PRs of the first version are looked at first, then
+those of the next one; plan writes the version of what it chose, and the other commands get it
+as VERSION. OPEN_LIMIT counts the PRs of one version: a pile on 20.0 does not stop the repairs of
+19.0. The repair is dispatched on REF, the branch that has the workflow, whatever the PR's version.
+
 Environment: as queue.py, with REPAIR_MINUTES (default 180), PROPOSE_FIRST (default 0), PR (a
 trial by hand: judge this PR now, start nothing), ISSUE (the same, for what is left of an issue),
 PLANNED (the number plan chose), CASES_TOKEN (split: issues write on the suites),
@@ -237,6 +242,17 @@ def author_of_commit(commit):
     return (commit.get("author") or {}).get("login") or ""
 
 
+def versions_of_env():
+    """The versions whose PRs plan looks at, in order; the other commands get only VERSION."""
+    return [v.strip() for v in (os.environ.get("VERSIONS") or os.environ.get("VERSION", "19.0")).split(",") if v.strip()]
+
+
+def left_version(merged, versions):
+    """The version of what is left of an issue: the first of ours that has a merged fix."""
+    bases = {p["base"]["ref"] for p in merged}
+    return next((v for v in versions if v in bases), merged[0]["base"]["ref"])
+
+
 def not_ours(github, pr, version):
     """Why the PR is not for Zeus at all, or None. A person takes a PR over by pushing to it."""
     if pr["state"] != "open":
@@ -289,10 +305,10 @@ def agreements(github, pulls):
 class Night:
     """What the hour, Hefaistos and the failures of tonight allow."""
 
-    def __init__(self, github, now):
+    def __init__(self, github, now, version=None):
         env = os.environ
         self.github, self.now = github, now
-        self.version = env.get("VERSION", "19.0")
+        self.version = version or env.get("VERSION", "19.0")
         self.workflow = env.get("WORKFLOW", "hefaistos.yml")
         self.window = env.get("WINDOW", "20-05")
         self.opened = zq.window_start(now, self.window)
@@ -364,11 +380,11 @@ def accepted(github, issue, state):
                and (e.get("actor") or {}).get("type") == "User" for e in github.timeline(issue["number"]))
 
 
-def plan_leftovers(github, version):
+def plan_leftovers(github, versions):
     """(action, issue number, notes) for the issues with a merged fix that are still open."""
     pulls = github.hefaistos_pulls()
     busy = {issue_of(p) for p in pulls if p["state"] == "open"}
-    numbers = sorted({issue_of(p) for p in pulls if p.get("merged_at") and p["base"]["ref"] == version} - busy)
+    numbers = sorted({issue_of(p) for p in pulls if p.get("merged_at") and p["base"]["ref"] in versions} - busy)
     notes, judge = [], None
     for number in numbers:
         issue = github.issue(number)
@@ -389,7 +405,9 @@ def plan_leftovers(github, version):
 
 def plan(github, now):
     """(action, number, summary lines); action: start or judge a PR, split or leftover an issue, none."""
-    night = Night(github, now)
+    versions = versions_of_env()
+    nights = {version: Night(github, now, version) for version in versions}
+    night = nights[versions[0]]
     trial = os.environ.get("ISSUE", "").strip().lstrip("#")
     if trial:
         merged = merged_for(github, int(trial)) if trial.isdigit() else []
@@ -402,7 +420,8 @@ def plan(github, now):
     trial = os.environ.get("PR", "").strip().lstrip("#")
     if trial:
         pr = github.pull(trial) if trial.isdigit() else None
-        reason = not_ours(github, pr, night.version) if pr else "no such pull request"
+        version = pr["base"]["ref"] if pr and pr["base"]["ref"] in versions else night.version
+        reason = not_ours(github, pr, version) if pr else "no such pull request"
         if reason:
             return "none", "", [f"PR {trial}: {reason}."]
         return "judge", pr["number"], [f"Probă, cerută de un om: judec PR-ul #{pr['number']} și nu pornesc nimic."]
@@ -410,15 +429,15 @@ def plan(github, now):
         return "none", "", [f"În afara ferestrei de noapte ({night.window}, ora României)."]
 
     notes, judge = [], None
-    for pr in sorted(github.open_reproductions(night.version), key=lambda p: p["number"]):
-        reason = not_ours(github, pr, night.version)
+    for version, pr in [(v, p) for v in versions for p in sorted(github.open_reproductions(v), key=lambda p: p["number"])]:
+        reason = not_ours(github, pr, version)
         if not reason:
             state = state_of(github, pr)
             reason = not_yet(state)
             if not reason and state["last"].get("fp") == state["fp"]:
                 reason = f"judecat deja ({state['last']['decision']}), nimic nou"
                 if state["last"]["decision"] == "repair":
-                    blocked = cannot_start(state, night)
+                    blocked = cannot_start(state, nights[version])
                     if not blocked:
                         return "start", pr["number"], notes + [f"Pornesc reparația hotărâtă pe #{pr['number']}."]
                     reason += f"; nu pornesc: {blocked}"
@@ -428,7 +447,7 @@ def plan(github, now):
         notes.append(f"#{pr['number']}: {reason}")
     action, number = "judge", judge
     if not judge:
-        action, number, more = plan_leftovers(github, night.version)
+        action, number, more = plan_leftovers(github, versions)
         notes += more
         if action == "split":
             return action, number, notes
@@ -437,6 +456,16 @@ def plan(github, now):
     if number:
         return action, number, notes + [f"Judec {'PR-ul' if judge else 'ce a rămas din'} #{number}."]
     return "none", "", notes + ["Nimic de judecat și nicio reparație de pornit."]
+
+
+def version_of(github, action, number):
+    """The version branch of what plan chose: the next jobs check it out and get it as VERSION."""
+    versions = versions_of_env()
+    if action in ("judge", "start"):
+        return github.pull(number)["base"]["ref"]
+    if action in ("leftover", "split"):
+        return left_version(merged_for(github, number), versions)
+    return versions[0]
 
 
 def said(items):
@@ -530,7 +559,7 @@ def leftover_context(github, number, folder):
     """What Zeus reads before he says what is left of an issue."""
     issue, merged = github.issue(number), merged_for(github, number)
     state = left_state(github, number, merged)
-    version = merged[0]["base"]["ref"]
+    version = left_version(merged, versions_of_env())
     modules = {zq.module_of(issue["title"])}
     data = {
         "repository": github.repo,
@@ -695,7 +724,7 @@ def main(argv=None):
         return leftover_context(github, number, argv[1])
     if argv[0] == "plan":
         action, number, lines = plan(github, now)
-        zq.write("GITHUB_OUTPUT", f"action={action}\nnumber={number}\n")
+        zq.write("GITHUB_OUTPUT", f"action={action}\nnumber={number}\nversion={version_of(github, action, number)}\n")
     elif argv[0] == "start":
         lines = start(github, number, now)
     elif argv[0] == "apply":

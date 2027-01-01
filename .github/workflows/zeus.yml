@@ -48,11 +48,11 @@ on:
         type: string
         default: main
       version:
-        description: The version of the repairs and of the sheets.
+        description: The version of the sheets and the branch Hefaistos's workflow is dispatched on for a repair.
         type: string
         default: "19.0"
       queue-versions:
-        description: Version labels of Hefaistos's queue, in order (the next one when the first is empty). The first is the branch his workflow is dispatched on. The repairs and the sheets keep to `version`.
+        description: Version labels of Hefaistos's queue, in order (the next one when the first is empty). The first is the branch his workflow is dispatched on. The repairs follow the same versions, in the same order; the sheets keep to `version`.
         type: string
         default: "19.0,20.0"
       workflow:
@@ -125,6 +125,7 @@ jobs:
     outputs:
       action: ${{ steps.plan.outputs.action }}
       number: ${{ steps.plan.outputs.number }}
+      version: ${{ steps.plan.outputs.version }}
     steps:
       - name: Checkout the Zeus script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -140,7 +141,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          VERSION: ${{ inputs.version }}
+          VERSIONS: ${{ inputs.queue-versions }}
           WORKFLOW: ${{ inputs.workflow }}
           WINDOW: ${{ inputs.window }}
           REPAIR_MINUTES: ${{ inputs.repair-minutes }}
@@ -164,7 +165,7 @@ jobs:
       - name: Checkout the suite
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.version }}
+          ref: ${{ needs.plan.outputs.version }}
           fetch-depth: 1
           persist-credentials: false
       - name: Checkout the Zeus script
@@ -200,7 +201,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.plan.outputs.version }}
           WORKFLOW: ${{ inputs.workflow }}
           WINDOW: ${{ inputs.window }}
           REPAIR_MINUTES: ${{ inputs.repair-minutes }}
@@ -290,7 +291,7 @@ jobs:
           prompt: |
             REPO: ${{ github.repository }}
             ${{ needs.plan.outputs.action == 'leftover' && 'ISSUE' || 'PR' }}: ${{ needs.plan.outputs.number }}
-            VERSION: ${{ inputs.version }}
+            VERSION: ${{ needs.plan.outputs.version }}
 
             Ești Zeus. ${{ needs.plan.outputs.action == 'leftover' && 'Spune ce a rămas din acest issue după corecția unită' || 'Hotărăște ce urmează pe acest PR al lui Hefaistos' }},
             după regulile din .zeus/REGULI.md: citește întâi fișierul acela și respectă-l
@@ -327,7 +328,7 @@ jobs:
           prompt: |
             REPO: ${{ github.repository }}
             ${{ needs.plan.outputs.action == 'leftover' && 'ISSUE' || 'PR' }}: ${{ needs.plan.outputs.number }}
-            VERSION: ${{ inputs.version }}
+            VERSION: ${{ needs.plan.outputs.version }}
 
             Ești Zeus. ${{ needs.plan.outputs.action == 'leftover' && 'Spune ce a rămas din acest issue după corecția unită' || 'Hotărăște ce urmează pe acest PR al lui Hefaistos' }},
             după regulile din .zeus/REGULI.md: citește întâi fișierul acela și respectă-l
@@ -362,7 +363,7 @@ jobs:
           prompt: |
             REPO: ${{ github.repository }}
             ISSUE: ${{ needs.plan.outputs.number }}
-            VERSION: ${{ inputs.version }}
+            VERSION: ${{ needs.plan.outputs.version }}
 
             Ești Zeus. Două judecăți independente ale aceluiași issue sunt în .zeus/first.json și
             .zeus/second.json. Citește întâi .zeus/REGULI.md, secțiunea „Cele două judecăți”, apoi
@@ -406,7 +407,7 @@ jobs:
           prompt: |
             REPO: ${{ github.repository }}
             ISSUE: ${{ needs.plan.outputs.number }}
-            VERSION: ${{ inputs.version }}
+            VERSION: ${{ needs.plan.outputs.version }}
 
             Ești Zeus. Hotărârea ta din .zeus/decision.json nu răspunde pentru toate locurile din
             .zeus/sites.json: ce lipsește e în .zeus/missing.txt. Citește întâi .zeus/REGULI.md, apoi
@@ -473,7 +474,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.plan.outputs.version }}
           WORKFLOW: ${{ inputs.workflow }}
           WINDOW: ${{ inputs.window }}
           REPAIR_MINUTES: ${{ inputs.repair-minutes }}
@@ -482,6 +483,7 @@ jobs:
           PR: ${{ github.event.inputs.pr }}
           ISSUE: ${{ github.event.inputs.issue }}
           DISPATCH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.version }}
           PLANNED: ${{ needs.plan.outputs.number }}
           ACTION: ${{ needs.plan.outputs.action }}
           CASES_TOKEN: ${{ steps.cases.outputs.token }}
