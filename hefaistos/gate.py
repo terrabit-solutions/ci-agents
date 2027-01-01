@@ -9,7 +9,8 @@ Reads the event from GITHUB_EVENT_PATH and writes to GITHUB_OUTPUT:
 
 A run starts on:
   - opened: an issue that already has "bug" and a version label (one of VERSIONS), opened by a
-    member of the organization or by one of TRUSTED_BOTS (Tibi), at most DAILY_LIMIT a day;
+    member of the organization, by someone with write access or by one of TRUSTED_BOTS (Tibi),
+    at most DAILY_LIMIT a day;
   - labeled "repro": by someone with write access to the repository (a person's decision,
     so it bypasses the daily limit). Ignored right after the issue was opened with the
     label: the "opened" event of the same issue takes it;
@@ -247,8 +248,7 @@ def main():
         # no collaborator permission; only a workflow of the suite can use that token.
         manual = True
     elif action == "dispatch":
-        permission = api(f"repos/{REPO}/collaborators/{urllib.parse.quote(sender)}/permission", allow_404=True)
-        if not permission or permission.get("permission") not in ("admin", "maintain", "write"):
+        if not has_write(sender):
             stop(f"{sender} has no write access")
         manual = True
     elif action == "labeled":
@@ -258,14 +258,16 @@ def main():
         age = datetime.datetime.now(datetime.timezone.utc) - created
         if age.total_seconds() < 120:
             stop("label set when the issue was opened: the opened event takes it")
-        permission = api(f"repos/{REPO}/collaborators/{urllib.parse.quote(sender)}/permission", allow_404=True)
-        if not permission or permission.get("permission") not in ("admin", "maintain", "write"):
+        if not has_write(sender):
             stop(f"{sender} has no write access")
         manual = True
     elif action == "opened":
         author = issue["user"]["login"]
-        if issue.get("author_association") not in ("OWNER", "MEMBER", "COLLABORATOR") and author not in trusted_bots:
-            stop(f"{author} is neither a member nor a trusted bot")
+        # The association in the event is not enough: it can leave out a person who has access
+        # (bitshop_marketplace#1642, opened by an admin). So the access itself is asked for.
+        if (issue.get("author_association") not in ("OWNER", "MEMBER", "COLLABORATOR")
+                and author not in trusted_bots and not has_write(author)):
+            stop(f"{author} is neither a member nor a trusted bot, and has no write access")
         if "bug" not in labels:
             stop("no bug label")
     else:
