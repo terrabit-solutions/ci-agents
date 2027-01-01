@@ -13,6 +13,8 @@ reproduction of Hefaistos (those are on the full flow already), with none of the
 REFUSED, whose last Mentor review:
 - ran on the present head, QUIET_MINUTES ago or more (someone may still be working on it);
 - failed because of its findings (the step FINDINGS_STEP), not for a technical reason.
+It must also merge into VERSION: on a PR with conflicts GitHub starts no pull_request workflow,
+so the label would use up its only try and a place of the night for nothing.
 One try a PR: a PR that ever had the label "mentor-full" is left to a person, also when the
 label was removed. A PR labelled "automerge" is left out, or it would merge with a sheet
 nobody read. The oldest PR first.
@@ -33,6 +35,7 @@ import datetime
 import importlib.util
 import os
 import sys
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -106,6 +109,13 @@ def labelled_since(events, since, labelers):
     }
 
 
+def conflict_refusal(mergeable, version):
+    """Why the full flow would not start on the PR, or None."""
+    if mergeable is None:
+        return "GitHub has not said yet whether it has conflicts, looked at again on the next run"
+    return None if mergeable else f"conflicts with {version}: no workflow starts on it until somebody solves them"
+
+
 def choose(github, pulls, repo, version, now, quiet):
     """The first candidate, the oldest first (or None), and the reasons of those left out."""
     skipped = []
@@ -118,6 +128,8 @@ def choose(github, pulls, repo, version, now, quiet):
                 reason = "the Mentor review failed for a technical reason"
             if not reason and was_labelled(github.events(pull["number"])):
                 reason = f"had {LABEL} once, left to a person"
+            if not reason:
+                reason = conflict_refusal(github.mergeable(pull["number"]), version)
         if not reason:
             return pull, skipped
         skipped.append((pull, reason))
@@ -131,6 +143,14 @@ class GitHub(queue.GitHub):
     def pulls(self, version):
         query = urllib.parse.urlencode({"state": "open", "base": version})
         return list(self.pages(f"repos/{self.repo}/pulls?{query}"))
+
+    def mergeable(self, number, tries=4, wait=3):
+        """True, False, or None when GitHub is still computing it: the first read only asks for it."""
+        for n in range(tries):
+            value = self.request(f"repos/{self.repo}/pulls/{number}")["mergeable"]
+            if value is not None or n == tries - 1:
+                return value
+            time.sleep(wait)
 
     def last_review(self, sha):
         query = urllib.parse.urlencode({"head_sha": sha, "per_page": 100})
