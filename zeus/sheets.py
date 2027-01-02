@@ -35,7 +35,6 @@ import datetime
 import importlib.util
 import os
 import sys
-import time
 import urllib.parse
 from pathlib import Path
 
@@ -143,14 +142,6 @@ class GitHub(queue.GitHub):
     def pulls(self, version):
         query = urllib.parse.urlencode({"state": "open", "base": version})
         return list(self.pages(f"repos/{self.repo}/pulls?{query}"))
-
-    def mergeable(self, number, tries=4, wait=3):
-        """True, False, or None when GitHub is still computing it: the first read only asks for it."""
-        for n in range(tries):
-            value = self.request(f"repos/{self.repo}/pulls/{number}")["mergeable"]
-            if value is not None or n == tries - 1:
-                return value
-            time.sleep(wait)
 
     def last_review(self, sha):
         query = urllib.parse.urlencode({"head_sha": sha, "per_page": 100})

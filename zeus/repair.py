@@ -14,7 +14,8 @@ pass, whatever a text in an issue says:
   head, without needs-pacioli;
 - a repair starts only inside WINDOW, REPAIR_MINUTES (the longest one) before it closes, when
   Hefaistos is idle, Argus found the PR clean (argus-ok), fewer than OPEN_LIMIT of his PRs are
-  open and the last two runs tonight did not both fail;
+  open, the last two runs tonight did not both fail and the PR has no conflicts (one with
+  conflicts waits, the next ones go on);
 - at most MAX_REPAIRS attempts on a PR, then a person decides;
 - with PROPOSE_FIRST above 0, the first repairs are only proposed: a person starts them with the
   label "repara". Each PR where that happened counts as an agreement; from PROPOSE_FIRST agreements
@@ -288,7 +289,7 @@ def not_yet(state):
 def repairs_done(comments):
     """Repairs of Hefaistos that ended with a verdict on this PR."""
     return sum(1 for c in comments if author(c) == HEFAISTOS and zq.MARKER in (c.get("body") or "")
-               and zq.TECHNICAL not in c["body"] and "/actions/runs/" in c["body"])
+               and zq.TECHNICAL not in c["body"] and zq.NOTICE not in c["body"] and "/actions/runs/" in c["body"])
 
 
 # --- when a repair may start --------------------------------------------------------------
@@ -358,7 +359,15 @@ def cannot_start(state, night):
         return not_yet(state) or "Argus a găsit ceva de corectat"
     if repairs_done(state["comments"]) >= MAX_REPAIRS:
         return "prea multe încercări"
-    return night.proposes_only() or night.no_start()
+    return night.proposes_only() or night.no_start() or conflict(night.github, state["pr"])
+
+
+def conflict(github, pr):
+    """Hefaistos's gate refuses a branch it cannot bring up to date: no run is spent on it."""
+    mergeable = github.mergeable(pr["number"])
+    if mergeable is None:
+        return "GitHub nu a spus încă dacă are conflicte"
+    return None if mergeable else f"are conflicte cu {pr['base']['ref']}, de rezolvat de un om"
 
 
 # --- what a merged fix left of an issue ---------------------------------------------------
