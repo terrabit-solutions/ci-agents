@@ -175,6 +175,13 @@ class TestPlan(unittest.TestCase):
             commits = [{"author": user(repair.HEFAISTOS)}, {"author": author}]
             self.assertEqual(self.plan(Fake(commits=commits))[0], "none", author)
 
+    def test_a_person_who_solves_the_conflicts_does_not_take_it_over(self):
+        commits = [{"author": user(repair.HEFAISTOS), "parents": [{"sha": "a"}]},
+                   {"author": user("ana", "User"), "parents": [{"sha": "b"}, {"sha": "c"}]}]
+        self.assertEqual(self.plan(Fake(commits=commits))[:2], ("judge", 8))
+        commits.append({"author": user("ana", "User"), "parents": [{"sha": "d"}]})
+        self.assertEqual(self.plan(Fake(commits=commits))[0], "none")
+
     def test_only_at_night_and_not_after_two_failures(self):
         self.assertEqual(self.plan(Fake(), now=DAY)[0], "none")
         self.assertEqual(self.plan(Fake(failed=2))[0], "none")
