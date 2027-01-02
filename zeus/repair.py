@@ -10,8 +10,8 @@
 The judgement is Claude's, as Zeus (terrabit-claude, ci-agents/zeus/REPARATII.md), in a job that
 can only read. This script chooses what he looks at and holds the limits his judgement cannot
 pass, whatever a text in an issue says:
-- only Hefaistos's own PRs, draft or not, with no commit of a person, after Argus reviewed their
-  head, without needs-pacioli;
+- only Hefaistos's own PRs, draft or not, with no commit of a person (a merge of the version
+  branch is not one), after Argus reviewed their head, without needs-pacioli;
 - a repair starts only inside WINDOW, REPAIR_MINUTES (the longest one) before it closes, when
   Hefaistos is idle, Argus found the PR clean (argus-ok), fewer than OPEN_LIMIT of his PRs are
   open, the last two runs tonight did not both fail and the PR has no conflicts (one with
@@ -263,12 +263,16 @@ def left_version(merged, versions):
 
 
 def not_ours(github, pr, version):
-    """Why the PR is not for Zeus at all, or None. A person takes a PR over by pushing to it."""
+    """Why the PR is not for Zeus at all, or None. A person takes a PR over by pushing to it.
+
+    A merge commit does not count: it is how a person solves the conflicts Zeus waits for. What
+    such a commit may hold is still checked, by Argus on the new head and by Hefaistos's gate.
+    """
     if pr["state"] != "open":
         return "closed"
     if author(pr) != HEFAISTOS or not issue_of(pr) or not pr["head"]["ref"].startswith(f"{version}-"):
         return "not a reproduction PR of Hefaistos"
-    if any(author_of_commit(c) not in AGENTS for c in github.commits(pr["number"])):
+    if any(author_of_commit(c) not in AGENTS and len(c.get("parents") or ()) < 2 for c in github.commits(pr["number"])):
         return "a person pushed to it, a person has it"
     return None
 
