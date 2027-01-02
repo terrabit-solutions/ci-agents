@@ -148,6 +148,9 @@ jobs:
           private-key: ${{ secrets.HEFAISTOS_APP_PRIVATE_KEY }}
           repositories: ${{ github.event.repository.name }}
           permission-issues: write
+          # The notice of a refused repair goes on the PR, and so does the label taken off it:
+          # with issues alone GitHub answers 403 there.
+          permission-pull-requests: write
       - name: Post the notice
         if: steps.gate.outputs.notice != ''
         env:

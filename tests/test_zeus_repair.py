@@ -40,7 +40,8 @@ def said(ident, login, body="text", at="2026-12-14T09:00:00Z"):
 
 
 class Fake:
-    def __init__(self, pulls=None, comments=None, files=(TEST,), accepted=5, active=(), open_prs=None, failed=0, related=(), commits=None):
+    def __init__(self, pulls=None, comments=None, files=(TEST,), accepted=5, active=(), open_prs=None, failed=0, related=(), commits=None, conflicts=()):
+        self._conflicts = dict(conflicts)  # number -> what GitHub says of "mergeable"
         self._commits = [{"author": user(repair.HEFAISTOS)}] if commits is None else list(commits)
         self.repo = "o/r"
         self.pulls = pulls if pulls is not None else [pull()]
@@ -59,6 +60,9 @@ class Fake:
 
     def pull(self, number):
         return next((p for p in self.pulls if p["number"] == int(number)), None)
+
+    def mergeable(self, number):
+        return self._conflicts.get(number, True)
 
     def open_reproductions(self, version):
         return self.pulls
@@ -191,6 +195,16 @@ class TestPlan(unittest.TestCase):
         self.assertEqual(self.plan(self.decided(Fake(accepted=4)), PROPOSE_FIRST="5")[0], "none")
         self.assertEqual(self.plan(self.decided(Fake(accepted=0)))[:2], ("start", 8))
 
+    def test_a_conflict_waits_and_the_next_one_starts(self):
+        for mergeable, words in ((False, "are conflicte cu 19.0"), (None, "nu a spus încă")):
+            fake = Fake([pull(8, 7), pull(9, 7)], conflicts={8: mergeable})
+            for pr in fake.pulls:
+                fp = repair.state_of(fake, pr)["fp"]
+                fake._comments[pr["number"]] = [said(50, repair.ZEUS, fake.decided("repair", fp))]
+            action, number, lines = self.plan(fake)
+            self.assertEqual((action, number), ("start", 9))
+            self.assertIn(words, lines)
+
     def test_decision_of_somebody_else_does_not_count(self):
         fake = Fake()
         fp = repair.state_of(fake, fake.pulls[0])["fp"]
@@ -304,7 +318,7 @@ class TestApply(unittest.TestCase):
     def test_limits_hold_whatever_he_decides(self):
         for fake, values in ((Fake(), {"now": LATE}), (Fake(active=[{"id": 1}]), {}), (Fake(), {"OPEN_LIMIT": "1"}),
                              (Fake([pull(labels=("wip",))]), {}), (Fake([pull(labels=("argus-ok", "needs-pacioli"))]), {}),
-                             (Fake(), {"PR": "8"})):
+                             (Fake(), {"PR": "8"}), (Fake(conflicts={8: False}), {})):
             self.apply(fake, self.REPAIR, **values)
             self.assertEqual(fake.started, [], values)
             self.assertEqual(len(fake.posted), 1)
@@ -315,6 +329,10 @@ class TestApply(unittest.TestCase):
         self.apply(fake, self.REPAIR)
         self.assertEqual(fake.started, [])
         self.assertIn("a person has to decide", fake.posted[0][1])
+
+    def test_a_refusal_of_the_gate_is_not_an_attempt(self):
+        refused = [said(n, repair.HEFAISTOS, f"{repair.zq.MARKER}\n{repair.zq.NOTICE}\nconflict\n[Run](https://x/actions/runs/{n})") for n in (1, 2, 3)]
+        self.assertEqual(repair.repairs_done(refused), 0)
 
     def test_changed_meanwhile_posts_nothing(self):
         fake = Fake()

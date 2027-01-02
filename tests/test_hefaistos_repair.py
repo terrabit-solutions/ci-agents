@@ -276,11 +276,13 @@ class TestGate(unittest.TestCase):
             path.write_text(json.dumps({"sender": {"login": "ana"}, **event}))
             with mock.patch.object(gate, "api", api), mock.patch.object(gate, "merge_base", return_value=merge) as merged, \
                     mock.patch.object(gate, "output", lambda **v: outputs.update(v)), \
-                    mock.patch.dict(os.environ, {"GITHUB_EVENT_PATH": str(path), "RUNNER_TEMP": tmp}):
+                    mock.patch.dict(os.environ, {"GITHUB_EVENT_PATH": str(path), "RUNNER_TEMP": tmp, "GITHUB_RUN_ID": "77"}):
                 try:
                     gate.main()
                 except SystemExit:
                     pass
+            if "notice" in outputs:
+                outputs["text"] = Path(outputs["notice"]).read_text()
         return outputs, merged
 
     LABEL = {"action": "labeled", "label": {"name": "repara"}, "pull_request": {"number": 8}}
@@ -314,6 +316,7 @@ class TestGate(unittest.TestCase):
             outputs, _merged = self.run_gate(self.LABEL, merge=status)
             self.assertEqual(outputs["run"], "false")
             self.assertIn("notice", outputs)
+            self.assertIn("/o/r/actions/runs/77", outputs["text"])
 
 
 if __name__ == "__main__":

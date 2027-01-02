@@ -406,6 +406,14 @@ class TestRun(unittest.TestCase):
     def test_run_id_is_matched_whole(self):
         self.assertEqual(queue.failures_in_a_row([self.zeus_run(12)], [self.comment(123, 1)]), 1)
 
+    def test_a_run_refused_by_the_gate_is_not_a_failure(self):
+        runs = [self.zeus_run(10), self.zeus_run(11), self.zeus_run(12)]
+        refused = [{**self.comment(n, 5), "body": self.comment(n, 5)["body"].replace(queue.MARKER, queue.MARKER + "\n" + queue.NOTICE)}
+                   for n in (11, 12)]
+        self.assertEqual(queue.failures_in_a_row(runs, refused + [self.comment(10, 1)]), 0)
+        # nor does it hide the failures before it
+        self.assertEqual(queue.failures_in_a_row(runs, refused), 1)
+
     def test_failed_tonight_waits_for_another_night(self):
         fake = FakeGitHub([issue(7, "[a] x"), issue(8, "[a] y")], runs=[self.zeus_run(10)],
                           comments=[self.comment(10, 7, technical=True)])

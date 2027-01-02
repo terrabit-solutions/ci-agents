@@ -144,7 +144,7 @@ class TestChoice(unittest.TestCase):
             with self.subTest(answers=answers):
                 left = list(answers)
                 github.request = lambda path: {"mergeable": left.pop(0)}
-                with mock.patch.object(sheets.time, "sleep"):
+                with mock.patch.object(sheets.queue.time, "sleep"):
                     self.assertIs(github.mergeable(1), expected)
                 self.assertEqual(left, [])
 

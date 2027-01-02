@@ -64,6 +64,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -242,15 +243,22 @@ def parse_time(text):
 def failures_in_a_row(runs, comments):
     """How many of the latest finished runs left no verdict, counted back from the last one.
 
-    A verdict is a comment of Hefaistos that links the run and is not a technical failure.
+    A verdict is a comment of Hefaistos that links the run and is not a technical failure. A run
+    his gate refused (a notice links it: a conflict, a closed issue) is neither: it says nothing
+    about the server or the subscription, so it is left out of the count.
     """
-    verdicts = [c["body"] for c in comments if MARKER in (c.get("body") or "") and TECHNICAL not in c["body"]]
+    ours = [c["body"] for c in comments if MARKER in (c.get("body") or "")]
+    refused = [body for body in ours if NOTICE in body]
+    verdicts = [body for body in ours if NOTICE not in body and TECHNICAL not in body]
     count = 0
     for run in sorted(runs, key=lambda r: r["created_at"], reverse=True):
         if run.get("status") != "completed":
             continue
-        if any(re.search(rf"/actions/runs/{run['id']}\b", body) for body in verdicts):
+        link = re.compile(rf"/actions/runs/{run['id']}\b")
+        if any(link.search(body) for body in verdicts):
             break
+        if any(link.search(body) for body in refused):
+            continue
         count += 1
     return count
 
@@ -313,6 +321,14 @@ class GitHub:
             if len(items) < 100:
                 return
             page += 1
+
+    def mergeable(self, number, tries=4, wait=3):
+        """True, False, or None when GitHub is still computing it: the first read only asks for it."""
+        for n in range(tries):
+            value = self.request(f"repos/{self.repo}/pulls/{number}")["mergeable"]
+            if value is not None or n == tries - 1:
+                return value
+            time.sleep(wait)
 
     def issues(self, version):
         query = urllib.parse.urlencode({"state": "open", "labels": f"bug,{version}"})
@@ -395,8 +411,6 @@ class GitHub:
 
 def wait_listed(github, workflow, seconds):
     """Until the dispatched run is listed: the next Zeus run (one at a time) then sees it busy."""
-    import time
-
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline and not github.active_runs(workflow):
         time.sleep(5)

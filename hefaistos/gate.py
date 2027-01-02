@@ -83,6 +83,10 @@ def stop(reason, notice=None):
         fd, path = tempfile.mkstemp(prefix="hefaistos-notice-", suffix=".md", dir=os.environ.get("RUNNER_TEMP"))
         with os.fdopen(fd, "w") as handle:
             handle.write(f"{MARKER}\n{NOTICE}\n{notice}\n")
+            # Zeus leaves the runs a notice links out of his count of failures (zeus/queue.py).
+            if os.environ.get("GITHUB_RUN_ID"):
+                server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+                handle.write(f"\n[Run]({server}/{REPO}/actions/runs/{os.environ['GITHUB_RUN_ID']})\n")
         values["notice"] = path
     output(**values)
     sys.exit(0)
